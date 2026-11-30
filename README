@@ -1,0 +1,7 @@
+Project Open-J
+==============
+
+Python/PySide6 game-show broadcast application.
+
+See [PROJECT_GUIDE.md](PROJECT_GUIDE.md) for the authoritative architecture,
+installation, localization, audio, and source structure documentation.

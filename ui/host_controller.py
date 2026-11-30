@@ -60,9 +60,9 @@ from PySide6.QtWidgets import (
 )
 
 from core.event_bus import event_bus
-from core.score_core import ScoreEngine
-from data.db_manager import DBManager
-from core.question_core import QuestionEngine
+from core.scoring import ScoreEngine
+from data.db import DatabaseManager as DBManager
+from core.questions import QuestionEngine
 from ui.audio_manager import AudioManager
 from ui.theme_manager import ThemePackageEngine, ThemeConfigManager, AssetRenderer
 from ui.settings_dialog import TVBezelPreviewWidget, SettingsDialog
