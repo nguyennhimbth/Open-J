@@ -32,7 +32,7 @@
         <DailyDoubleSplash path="C:/Users/Admin/Downloads/Gemini_Generated_Image_re4selre4selre4s.png"/>
         <FinalLogoSplash path="C:/Users/Admin/Downloads/Project_Open-J/REFERENCE/image2.png"/>
     </VisualFX>
-    <Animations enable_point_zoom="true" zoom_duration_ms="400" enable_dd_flip="true" flip_duration_ms="900" intro_video_path="" intro_merge_seconds="0.5" intro_fade_duration_ms="1800" final_crossfade_mode="auto" final_crossfade_seconds="15" outro_music_path=""/>
+    <Animations enable_point_zoom="true" zoom_duration_ms="400" enable_dd_flip="true" flip_duration_ms="750" intro_video_path="" intro_merge_seconds="0.5" intro_fade_duration_ms="1800" final_crossfade_mode="manual" final_crossfade_seconds="15" final_reveal_mode="board" final_topic_zoom="false" outro_music_path=""/>
     <Sounds>
         <Sound key="board_fill" path="C:/Users/Admin/Downloads/Project_Open-J/REFERENCE/board opening.mp3"/>
         <Sound key="round_category_intro" path="C:/Users/Admin/Downloads/Project_Open-J/REFERENCE/reaveal_category.wav"/>

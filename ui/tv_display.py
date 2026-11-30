@@ -441,11 +441,18 @@ class TVClueCell(QWidget):
     STATE_BLANK = 0
     STATE_POINTS = 1
     STATE_USED = 2
+    STATE_TEXT = 3
 
     def __init__(self, points=200, parent=None):
         super().__init__(parent)
         self.points = points
         self.state = self.STATE_POINTS
+        self.display_text = ""
+        self.display_font_family = ""
+        self.display_font_size = 48
+        self.display_font_bold = True
+        self.display_text_color = QColor("#FFFFFF")
+        self.display_font_mode = "dynamic"
 
         self.use_image = True
         self.tile_pixmap: Optional[QPixmap] = None
@@ -470,6 +477,27 @@ class TVClueCell(QWidget):
 
     def set_state(self, state: int):
         self.state = state
+        if state != self.STATE_TEXT:
+            self.display_text = ""
+            self.display_font_family = ""
+        self.update()
+
+    def set_display_text(
+        self,
+        text: str,
+        font_family: str = "",
+        font_size: int = 48,
+        font_bold: bool = True,
+        text_color: str = "#FFFFFF",
+        font_mode: str = "dynamic",
+    ):
+        self.display_text = str(text or "")
+        self.state = self.STATE_TEXT if self.display_text else self.STATE_POINTS
+        self.display_font_family = font_family
+        self.display_font_size = max(10, int(font_size))
+        self.display_font_bold = bool(font_bold)
+        self.display_text_color = QColor(text_color)
+        self.display_font_mode = (font_mode or "dynamic").lower()
         self.update()
 
     def set_mosaic(self, enabled: bool, pixmap: Optional[QPixmap] = None):
@@ -520,31 +548,68 @@ class TVClueCell(QWidget):
         else:
             painter.fillRect(rect, self.solid_color)
 
-        if self.state == self.STATE_POINTS:
-            txt = str(self.points)
-            if self.font_mode == "custom":
+        if self.state in (self.STATE_POINTS, self.STATE_TEXT):
+            is_text = self.state == self.STATE_TEXT
+            txt = self.display_text if is_text else str(self.points)
+            font_family = self.display_font_family if is_text and self.display_font_family else self.font_family
+            font_bold = self.display_font_bold if is_text else self.font_bold
+            text_color = self.display_text_color if is_text else self.text_gold
+            if is_text:
+                pt_size = compute_fitted_font_size(
+                    font_family,
+                    font_bold,
+                    txt,
+                    rect.adjusted(8, 6, -8, -6),
+                    max_size=min(self.display_font_size, max(18, int(rect.height() * 0.42))),
+                    min_size=10,
+                    check_longest_word=True,
+                )
+            elif self.font_mode == "custom":
                 pt_size = self.font_size
             else:
                 max_dyn = max(18, int(rect.height() * 0.48))
                 pt_size = compute_fitted_font_size(
-                    self.font_family,
-                    self.font_bold,
+                    font_family,
+                    font_bold,
                     txt,
-                    rect.adjusted(6, 2, -6, -2),
+                    rect.adjusted(8, 6, -8, -6),
                     max_size=max_dyn,
                     min_size=14,
                     check_longest_word=True,
                 )
 
-            font = QFont(self.font_family, pt_size)
-            font.setBold(self.font_bold)
+            font = QFont(font_family, pt_size)
+            font.setBold(font_bold)
             painter.setFont(font)
 
-            painter.setPen(QColor(0, 0, 0, 245))
-            painter.drawText(rect.adjusted(4, 4, 4, 4), Qt.AlignCenter, txt)
+            if not is_text:
+                painter.setPen(QColor(0, 0, 0, 245))
+                painter.drawText(rect.adjusted(4, 4, 4, 4), Qt.AlignCenter, txt)
 
-            painter.setPen(self.text_gold)
-            painter.drawText(rect, Qt.AlignCenter, txt)
+            painter.setPen(text_color)
+            painter.drawText(rect.adjusted(8, 6, -8, -6), Qt.AlignCenter | Qt.TextWordWrap, txt)
+
+
+class TVFinalLogoCover(QWidget):
+    """Final Jeopardy logo tile covering a board cell during the manual reveal sequence."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pixmap: Optional[QPixmap] = None
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def set_pixmap(self, pixmap: Optional[QPixmap]):
+        self.pixmap = pixmap
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#060CE9"))
+        if self.pixmap and not self.pixmap.isNull():
+            draw_contain_image(painter, self.rect(), self.pixmap, smooth=True)
+        else:
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(self.rect(), Qt.AlignCenter, "FINAL JEOPARDY!")
 
 
 # =============================================================================
@@ -566,6 +631,9 @@ class TVPointZoomWidget(QWidget):
         self.font_family = "Impact"
         self.font_bold = True
         self.text_gold = QColor("#FFA500")
+        self.display_text = ""
+        self.display_font_size = 48
+        self.display_font_mode = "dynamic"
         self.smooth_transform = True
         self.hide()
 
@@ -579,6 +647,9 @@ class TVPointZoomWidget(QWidget):
         font_family: str = "Impact",
         font_bold: bool = True,
         text_color: QColor = QColor("#FFA500"),
+        display_text: str = "",
+        display_font_size: int = 48,
+        display_font_mode: str = "dynamic",
     ):
         self.points = points
         self.use_image = use_image
@@ -588,6 +659,9 @@ class TVPointZoomWidget(QWidget):
         self.font_family = font_family
         self.font_bold = font_bold
         self.text_gold = text_color
+        self.display_text = str(display_text or "")
+        self.display_font_size = max(10, int(display_font_size))
+        self.display_font_mode = (display_font_mode or "dynamic").lower()
         self.update()
 
     def paintEvent(self, event):
@@ -606,6 +680,29 @@ class TVPointZoomWidget(QWidget):
             )
         else:
             painter.fillRect(card_rect, self.solid_color)
+
+        if self.display_text:
+            calc_size = compute_fitted_font_size(
+                self.font_family,
+                self.font_bold,
+                self.display_text,
+                card_rect.adjusted(48, 36, -48, -36),
+                max_size=(
+                    min(self.display_font_size, max(36, int(card_rect.height() * 0.4)))
+                    if self.display_font_mode == "custom"
+                    else max(self.display_font_size, int(card_rect.height() * 0.4))
+                ),
+                min_size=16,
+                check_longest_word=True,
+            )
+            font = QFont(self.font_family, calc_size)
+            font.setBold(self.font_bold)
+            painter.setFont(font)
+            painter.setPen(QColor(0, 0, 0, 245))
+            painter.drawText(card_rect.adjusted(5, 5, 5, 5), Qt.AlignCenter | Qt.TextWordWrap, self.display_text)
+            painter.setPen(self.text_gold)
+            painter.drawText(card_rect.adjusted(0, 0, 0, 0), Qt.AlignCenter | Qt.TextWordWrap, self.display_text)
+            return
 
         calc_size = max(36, int(card_rect.height() * 0.45))
         font = QFont(self.font_family, calc_size)
@@ -1658,6 +1755,12 @@ class TVDisplayWindow(QMainWindow):
         self.zoom_duration_ms = 400
         self.enable_dd_flip = True
         self.flip_duration_ms = 900
+        self.final_reveal_mode = "splash"
+        self.final_topic_zoom = False
+        self.final_board_active = False
+        self.final_board_restore_state = None
+        self.final_board_zoom_kind = None
+        self.final_board_clue_data = {}
         self.performance_profile = "ultra"
         self.animation_fps = 120
         self.smooth_transform = True
@@ -1730,6 +1833,8 @@ class TVDisplayWindow(QMainWindow):
             self.point_zoom_widget.setGeometry(0, 0, w, h)
         if hasattr(self, "card_flip_widget") and self.card_flip_widget.isVisible():
             self.card_flip_widget.setGeometry(0, 0, w, h)
+        if getattr(self, "final_board_active", False):
+            self._position_final_board_covers()
 
     # -------------------------------------------------------------------------
     # UI PAGE BUILDERS
@@ -1756,6 +1861,11 @@ class TVDisplayWindow(QMainWindow):
                 cell = TVClueCell(points=pts)
                 self.cells[(c, r)] = cell
                 self.board_grid.addWidget(cell, r + 1, c)
+
+        self.final_category_cover = TVFinalLogoCover(self.board_container)
+        self.final_question_cover = TVFinalLogoCover(self.board_container)
+        self.final_category_cover.hide()
+        self.final_question_cover.hide()
 
         # Ensure uniform row/col stretch
         self.board_grid.setRowStretch(0, 10)
@@ -1834,6 +1944,144 @@ class TVDisplayWindow(QMainWindow):
                 if cell:
                     cell.set_points(pts)
                     cell.set_state(TVClueCell.STATE_POINTS)
+
+    def _position_final_board_covers(self):
+        category_cell = self.cells[(3, 2)]
+        question_cell = self.cells[(3, 3)]
+        self.final_category_cover.setGeometry(category_cell.geometry())
+        self.final_question_cover.setGeometry(question_cell.geometry())
+        self.final_category_cover.raise_()
+        self.final_question_cover.raise_()
+
+    def _restore_final_board(self):
+        if not self.final_board_active:
+            return
+        self.final_category_cover.hide()
+        self.final_question_cover.hide()
+        if hasattr(self, "zoom_anim") and self.zoom_anim.state() == QPropertyAnimation.Running:
+            self.zoom_anim.stop()
+        self.point_zoom_widget.hide()
+        if self.final_board_restore_state:
+            for cell, state, text, font_config in self.final_board_restore_state["cells"]:
+                if state == TVClueCell.STATE_TEXT:
+                    cell.set_display_text(text, **font_config)
+                else:
+                    cell.set_state(state)
+            for cell, title, is_revealed in self.final_board_restore_state["categories"]:
+                cell.set_title(title)
+                cell.set_revealed(is_revealed)
+        self.final_board_active = False
+        self.final_board_restore_state = None
+        self.final_board_zoom_kind = None
+
+    def _final_board_text_font(self):
+        clue = self.clue_screen_widget
+        return {
+            "font_family": clue.font_family,
+            "font_size": clue.font_size,
+            "font_bold": clue.font_bold,
+            "text_color": clue.text_color.name(),
+            "font_mode": clue.font_mode,
+        }
+
+    def _set_final_board_text(self, cell: TVClueCell, text: str):
+        cell.set_display_text(
+            text,
+            **self._final_board_text_font(),
+        )
+
+    def _prepare_final_board(self, data: dict):
+        self._restore_final_board()
+        category_cell = self.cells[(3, 2)]
+        question_cell = self.cells[(3, 3)]
+        self.final_board_restore_state = {
+            "cells": [
+                (
+                    cell,
+                    cell.state,
+                    cell.display_text,
+                    {
+                        "font_family": cell.display_font_family,
+                        "font_size": cell.display_font_size,
+                        "font_bold": cell.display_font_bold,
+                        "text_color": cell.display_text_color.name(),
+                        "font_mode": cell.display_font_mode,
+                    },
+                )
+                for cell in self.cells.values()
+            ],
+            "categories": [
+                (cell, cell.title, cell.is_revealed)
+                for cell in self.cat_cells
+            ],
+        }
+        for cell in self.cat_cells:
+            cell.set_revealed(False)
+        for cell in self.cells.values():
+            cell.set_state(TVClueCell.STATE_BLANK)
+
+        category = data.get("category") or data.get("category_name") or "FINAL JEOPARDY"
+        clue = data.get("question_text") or ""
+        self._set_final_board_text(category_cell, str(category).upper())
+        self._set_final_board_text(question_cell, str(clue).upper())
+        self.final_category_cover.set_pixmap(self.final_screen_widget.splash_pixmap)
+        self.final_question_cover.set_pixmap(self.final_screen_widget.splash_pixmap)
+        self.final_category_cover.show()
+        self.final_question_cover.show()
+        self.final_board_active = True
+        self.final_board_zoom_kind = None
+        self.final_board_clue_data = dict(data)
+        self.stack.setCurrentIndex(self.INDEX_BOARD)
+        self._position_final_board_covers()
+
+    def _start_final_board_zoom(self, kind: str, display_text: str, cell: QWidget, data: dict = None):
+        self.final_board_zoom_kind = kind
+        if kind == "question":
+            self.final_board_clue_data = dict(data or {})
+        self.point_zoom_widget.set_config(
+            points=0,
+            use_image=cell.use_image,
+            pixmap=cell.tile_pixmap,
+            solid_color=cell.solid_color,
+            fit_mode=cell.fit_mode,
+            font_family=cell.display_font_family or cell.font_family,
+            font_bold=cell.display_font_bold,
+            text_color=cell.display_text_color,
+            display_text=display_text,
+            display_font_size=cell.display_font_size,
+            display_font_mode=cell.display_font_mode,
+        )
+        if not self.enable_point_zoom:
+            self._finish_final_board_zoom()
+            return
+
+        cell_rect = cell.geometry()
+        top_left = cell.mapTo(self, QPoint(0, 0))
+        origin_rect = QRect(top_left.x(), top_left.y(), cell_rect.width(), cell_rect.height())
+        self.point_zoom_widget.setGeometry(origin_rect)
+        self.point_zoom_widget.show()
+        self.point_zoom_widget.raise_()
+        if hasattr(self, "zoom_anim") and self.zoom_anim.state() == QPropertyAnimation.Running:
+            self.zoom_anim.stop()
+        self.zoom_anim = QPropertyAnimation(self.point_zoom_widget, b"geometry", self)
+        self.zoom_anim.setDuration(max(100, int(self.zoom_duration_ms)))
+        self.zoom_anim.setStartValue(origin_rect)
+        self.zoom_anim.setEndValue(QRect(0, 0, self.width(), self.height()))
+        self.zoom_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.zoom_anim.finished.connect(self._finish_final_board_zoom)
+        self.zoom_anim.start()
+
+    def _finish_final_board_zoom(self):
+        kind = self.final_board_zoom_kind
+        if kind == "topic":
+            self.point_zoom_widget.setGeometry(0, 0, self.width(), self.height())
+            self.point_zoom_widget.show()
+            self.point_zoom_widget.raise_()
+        elif kind == "question":
+            self.point_zoom_widget.hide()
+            self.final_screen_widget.set_step(TVFinalScreenWidget.STEP_CLUE, self.final_board_clue_data)
+            self.stack.setCurrentIndex(self.INDEX_FINAL)
+            self.final_board_zoom_kind = None
 
     def _update_exhausted_categories(self):
         """Requirement #4: When all 5 questions in a column (yellow zone) have been answered,
@@ -2189,6 +2437,7 @@ class TVDisplayWindow(QMainWindow):
 
     @Slot()
     def handle_reset_game_state(self):
+        self._restore_final_board()
         self.close_question()
         self._setup_default_board()
         for cell in self.cat_cells:
@@ -2197,6 +2446,44 @@ class TVDisplayWindow(QMainWindow):
     # --- FINAL JEOPARDY TRANSITIONS ---
     @Slot(int, dict)
     def handle_final_step(self, step: int, data: dict):
+        if self.final_reveal_mode == "board" and step in (1, 2, 3, 5):
+            if step == 1:
+                self._prepare_final_board(data)
+            elif step == 2 and self.final_board_active:
+                self.final_category_cover.hide()
+                if self.final_topic_zoom:
+                    self._start_final_board_zoom(
+                        "topic",
+                        self.cells[(3, 2)].display_text,
+                        self.cells[(3, 2)],
+                    )
+            elif step == 3 and self.final_board_active:
+                if hasattr(self, "zoom_anim") and self.zoom_anim.state() == QPropertyAnimation.Running:
+                    self.zoom_anim.stop()
+                self.point_zoom_widget.hide()
+                self.final_board_zoom_kind = None
+                self.final_board_clue_data = dict(data)
+                self._set_final_board_text(
+                    self.cells[(3, 3)],
+                    str(data.get("question_text") or "").upper()
+                )
+                self.final_question_cover.hide()
+                self.stack.setCurrentIndex(self.INDEX_BOARD)
+                event_bus.play_sound_event.emit("round_category_intro")
+            elif step == 5 and self.final_board_active:
+                self._start_final_board_zoom(
+                    "question",
+                    str(data.get("question_text") or ""),
+                    self.cells[(3, 3)],
+                    data,
+                )
+            elif step == 5:
+                self.final_screen_widget.set_step(TVFinalScreenWidget.STEP_CLUE, data)
+                self.stack.setCurrentIndex(self.INDEX_FINAL)
+            return
+
+        if step == 1 and self.final_board_active:
+            self._restore_final_board()
         # Final Jeopardy sequence: splash logo -> category/clue reveals -> countdown.
         if step in (1, 2, 3, 4):
             if step == TVFinalScreenWidget.STEP_CLUE:
@@ -2220,6 +2507,8 @@ class TVDisplayWindow(QMainWindow):
 
     @Slot(int)
     def handle_change_round(self, round_id: int):
+        if round_id != 3:
+            self._restore_final_board()
         self.current_round = round_id
         base = 200 if round_id == 1 else 400
         for r in range(5):
@@ -2331,6 +2620,8 @@ class TVDisplayWindow(QMainWindow):
         vfx = theme_data.get("visual_fx", {})
         splash_p = vfx.get("final_logo_splash", "")
         self.final_screen_widget.set_visuals(splash_p, std_img, std_col, fin_img, fin_col)
+        self.final_category_cover.set_pixmap(self.final_screen_widget.splash_pixmap)
+        self.final_question_cover.set_pixmap(self.final_screen_widget.splash_pixmap)
         self.final_screen_widget.set_font_config(
             shared_family,
             clue_pt_size,
@@ -2368,6 +2659,10 @@ class TVDisplayWindow(QMainWindow):
         self.flip_duration_ms = int(anim_cfg.get("flip_duration_ms", 900))
         self.final_crossfade_mode = anim_cfg.get("final_crossfade_mode", "auto")
         self.final_crossfade_seconds = int(anim_cfg.get("final_crossfade_seconds", 15))
+        self.final_reveal_mode = (
+            "board" if anim_cfg.get("final_reveal_mode") == "board" else "splash"
+        )
+        self.final_topic_zoom = bool(anim_cfg.get("final_topic_zoom", False))
         self.final_screen_widget.set_crossfade_config(self.final_crossfade_mode, self.final_crossfade_seconds)
 
         # 9. Audio Manager Sync

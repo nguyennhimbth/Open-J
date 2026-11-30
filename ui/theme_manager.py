@@ -372,6 +372,8 @@ class ThemeConfigManager:
                 "intro_fade_duration_ms": 1500,
                 "final_crossfade_mode": "auto",
                 "final_crossfade_seconds": 15,
+                "final_reveal_mode": "splash",
+                "final_topic_zoom": False,
                 "outro_music_path": "",
             },
             "sounds": {
@@ -555,6 +557,9 @@ class ThemeConfigManager:
                 anim_cfg["intro_fade_duration_ms"] = int(anim_node.attrib.get("intro_fade_duration_ms", 1500))
                 anim_cfg["final_crossfade_mode"] = anim_node.attrib.get("final_crossfade_mode", "auto")
                 anim_cfg["final_crossfade_seconds"] = int(anim_node.attrib.get("final_crossfade_seconds", 15))
+                reveal_mode = anim_node.attrib.get("final_reveal_mode", "splash")
+                anim_cfg["final_reveal_mode"] = reveal_mode if reveal_mode in ("splash", "board") else "splash"
+                anim_cfg["final_topic_zoom"] = anim_node.attrib.get("final_topic_zoom", "false").lower() == "true"
                 om_path = anim_node.attrib.get("outro_music_path", "").strip()
                 anim_cfg["outro_music_path"] = cls.resolve_path(om_path, base_dir) if om_path else ""
 
@@ -768,6 +773,8 @@ class ThemeConfigManager:
             "intro_fade_duration_ms": str(int(anim_data.get("intro_fade_duration_ms", 1500))),
             "final_crossfade_mode": str(anim_data.get("final_crossfade_mode", "auto")),
             "final_crossfade_seconds": str(int(anim_data.get("final_crossfade_seconds", 15))),
+            "final_reveal_mode": str(anim_data.get("final_reveal_mode", "splash")),
+            "final_topic_zoom": str(anim_data.get("final_topic_zoom", False)).lower(),
             "outro_music_path": cls._to_relative_assets_path(anim_data.get("outro_music_path", "")),
         })
 

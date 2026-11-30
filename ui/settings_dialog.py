@@ -669,8 +669,33 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(zoom_box)
 
+        final_reveal_box = QGroupBox("2. HIỆU ỨNG HIỆN CHỦ ĐỀ VÒNG CUỐI (FINAL JEOPARDY REVEAL)")
+        final_reveal_layout = QFormLayout(final_reveal_box)
+        final_reveal_layout.setSpacing(12)
+
+        self.combo_final_reveal_mode = QComboBox()
+        self.combo_final_reveal_mode.addItem("Splash vòng cuối như hiện tại", "splash")
+        self.combo_final_reveal_mode.addItem("Hiện chủ đề và câu hỏi trên bảng điểm", "board")
+        init_reveal_mode = anim_data.get("final_reveal_mode", "splash")
+        self.combo_final_reveal_mode.setCurrentIndex(
+            1 if init_reveal_mode == "board" else 0
+        )
+        final_reveal_layout.addRow("Chế độ hiện chủ đề:", self.combo_final_reveal_mode)
+
+        self.chk_final_topic_zoom = QCheckBox("Zoom vào ô chủ đề trước khi chuyển sang câu hỏi")
+        self.chk_final_topic_zoom.setChecked(bool(anim_data.get("final_topic_zoom", False)))
+        self.chk_final_topic_zoom.setEnabled(init_reveal_mode == "board")
+        final_reveal_layout.addRow("Zoom chủ đề:", self.chk_final_topic_zoom)
+        self.combo_final_reveal_mode.currentIndexChanged.connect(
+            lambda _idx: self.chk_final_topic_zoom.setEnabled(
+                self.combo_final_reveal_mode.currentData() == "board"
+            )
+        )
+
+        layout.addWidget(final_reveal_box)
+
         # 2. Standby Screen + Intro Video Merge + Outro Music
-        intro_box = QGroupBox("2. NỀN CHỜ QUẢNG CÁO + VIDEO INTRO MERGE + NHẠC OUTRO (STANDBY, INTRO & OUTRO)")
+        intro_box = QGroupBox("3. NỀN CHỜ QUẢNG CÁO + VIDEO INTRO MERGE + NHẠC OUTRO (STANDBY, INTRO & OUTRO)")
         intro_layout = QFormLayout(intro_box)
         intro_layout.setSpacing(12)
 
@@ -766,7 +791,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(intro_box)
 
         # 3. Final Jeopardy Background Transition Mode (Auto vs Manual)
-        final_cf_box = QGroupBox("3. CHUYỂN NỀN VÒNG CUỐI (FINAL JEOPARDY BACKGROUND TRANSITION)")
+        final_cf_box = QGroupBox("4. CHUYỂN NỀN VÒNG CUỐI (FINAL JEOPARDY BACKGROUND TRANSITION)")
         final_cf_layout = QFormLayout(final_cf_box)
         final_cf_layout.setSpacing(12)
 
@@ -1116,6 +1141,9 @@ class SettingsDialog(QDialog):
         if hasattr(self, "combo_final_crossfade_mode"):
             anim["final_crossfade_mode"] = self.combo_final_crossfade_mode.currentData()
             anim["final_crossfade_seconds"] = self.spin_final_crossfade_sec.value()
+        if hasattr(self, "combo_final_reveal_mode"):
+            anim["final_reveal_mode"] = self.combo_final_reveal_mode.currentData()
+            anim["final_topic_zoom"] = self.chk_final_topic_zoom.isChecked()
 
         # Sounds (Individual bindings only, no wager_music)
         sounds = {}

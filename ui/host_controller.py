@@ -244,6 +244,7 @@ class HostControllerWindow(QMainWindow):
         self.final_db_clues_list = []
         self.final_db_clue_index = 0
         self.final_wagers = {"p1": 0, "p2": 0, "p3": 0}
+        self.final_board_question_revealed = False
         self.final_timer = QTimer(self)
         self.final_timer_seconds = 30
         self.final_timer.timeout.connect(self._on_final_timer_tick)
@@ -269,6 +270,7 @@ class HostControllerWindow(QMainWindow):
         self._build_bottom_dock()
         self._register_event_bus()
         self._update_crossfade_mode_ui()
+        self._update_final_animation_controls()
 
         # Load Data
         self._load_board_for_round(1)
@@ -643,6 +645,7 @@ class HostControllerWindow(QMainWindow):
         if dlg.exec():
             self.theme = dlg.theme
             self._update_crossfade_mode_ui()
+            self._update_final_animation_controls()
 
     def _build_central_tabs(self):
         container = QWidget()
@@ -1959,6 +1962,7 @@ class HostControllerWindow(QMainWindow):
         """Requirement #10: Resets and unlocks all steps of Final Jeopardy so it can be re-played
         as many times as desired (with a new DB clue or manual override clue).
         """
+        self.final_board_question_revealed = False
         self.final_timer.stop()
         self.audio_manager.stop_all()
         self.final_timer_seconds = 30
@@ -2001,6 +2005,7 @@ class HostControllerWindow(QMainWindow):
                 }
             """)
         self._update_crossfade_mode_ui()
+        self._update_final_animation_controls()
 
         if hasattr(self, "reveal_cards_layout"):
             while self.reveal_cards_layout.count():
@@ -2118,6 +2123,8 @@ class HostControllerWindow(QMainWindow):
         self._reset_final_jeopardy_sequence(keep_clue=True)
 
     def _on_show_splash(self):
+        self.final_board_question_revealed = False
+        self._update_final_animation_controls()
         cat_name = self.edit_cat.text().strip() if self.chk_manual_override.isChecked() else (self.final_clue_data['category_name'] if self.final_clue_data else "FINAL JEOPARDY")
         event_bus.trigger_final_step.emit(1, {"category": cat_name})
         self.step2_box.setEnabled(True)
@@ -2134,7 +2141,8 @@ class HostControllerWindow(QMainWindow):
 
         cat_name = self.edit_cat.text().strip() if self.chk_manual_override.isChecked() else (self.final_clue_data['category_name'] if self.final_clue_data else "FINAL JEOPARDY")
         event_bus.submit_final_wagers.emit(self.final_wagers)
-        event_bus.trigger_final_step.emit(2, {"category": cat_name, "wagers": self.final_wagers})
+        if not self._final_board_reveal_enabled():
+            event_bus.trigger_final_step.emit(2, {"category": cat_name, "wagers": self.final_wagers})
 
         self.btn_lock_wagers.setEnabled(False)
         self.step3_box.setEnabled(True)
@@ -2157,6 +2165,18 @@ class HostControllerWindow(QMainWindow):
 
     def _on_reveal_final_clue(self):
         clue_data = self._get_final_clue_payload()
+        if self._final_board_reveal_enabled():
+            if not self.final_board_question_revealed:
+                event_bus.trigger_final_step.emit(3, clue_data)
+                self.final_board_question_revealed = True
+                self._update_final_animation_controls()
+                return
+            event_bus.trigger_final_step.emit(5, clue_data)
+            self.btn_reveal_final_clue.setEnabled(False)
+            self.step4_box.setEnabled(True)
+            self.btn_start_30s.setEnabled(True)
+            return
+
         event_bus.trigger_final_step.emit(3, clue_data)
         self.btn_reveal_final_clue.setEnabled(False)
         self.step4_box.setEnabled(True)
@@ -3269,8 +3289,12 @@ class HostControllerWindow(QMainWindow):
     @Slot(dict)
     def _on_theme_updated(self, theme_data):
         if isinstance(theme_data, dict):
+            previous_reveal_mode = self._final_board_reveal_enabled()
             self.theme = theme_data
+            if previous_reveal_mode != self._final_board_reveal_enabled():
+                self.final_board_question_revealed = False
             self._update_crossfade_mode_ui()
+            self._update_final_animation_controls()
 
     def _update_crossfade_mode_ui(self):
         anim_cfg = self.theme.get("animations", {}) if hasattr(self, "theme") and isinstance(self.theme, dict) else {}
@@ -3278,6 +3302,30 @@ class HostControllerWindow(QMainWindow):
         self.final_crossfade_seconds = int(anim_cfg.get("final_crossfade_seconds", 15))
         if hasattr(self, "btn_manual_crossfade"):
             self.btn_manual_crossfade.setVisible(self.final_crossfade_mode == "manual")
+
+    def _final_board_reveal_enabled(self):
+        anim_cfg = self.theme.get("animations", {}) if isinstance(self.theme, dict) else {}
+        return anim_cfg.get("final_reveal_mode", "splash") == "board"
+
+    def _update_final_animation_controls(self):
+        if not hasattr(self, "btn_show_splash"):
+            return
+        board_mode = self._final_board_reveal_enabled()
+        self.btn_show_splash.setText(
+            "[1. Show Final Logo on Board]" if board_mode else "[1. Show Final Splash Logo]"
+        )
+        self.btn_show_category_tv.setText(
+            "[2. Reveal Final Category on Board]" if board_mode else "[Show Category on TV]"
+        )
+        if board_mode:
+            if self.final_board_question_revealed:
+                self.btn_reveal_final_clue.setText("4. ZOOM VÀO Ô CÂU HỎI")
+            else:
+                self.btn_reveal_final_clue.setText("3. HIỆN CÂU HỎI TRÊN BẢNG")
+            self.btn_start_30s.setText("5. BẮT ĐẦU TÍNH GIỜ (30S)")
+        else:
+            self.btn_reveal_final_clue.setText("3. HIỆN CÂU HỎI LÊN TV (CHƯA BẤM GIỜ)")
+            self.btn_start_30s.setText("4. BẮT ĐẦU TÍNH GIỜ (30S)")
 
     @Slot(int)
     def _on_unlock_round_signal(self, round_id):

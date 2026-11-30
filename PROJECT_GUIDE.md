@@ -120,7 +120,9 @@ Hiện tại, network chưa là phần chạy chính của ứng dụng.
 1. `main.py` khởi tạo app và database.
 2. `GameEngine` điều khiển vòng chơi thông qua `QuestionEngine` và `ScoreEngine`.
 3. HostController gửi lệnh chọn clue / xử lý điểm / bật timer.
-4. TVDisplay hiển thị board, category reveal, clue, daily double, final clue.
+4. TVDisplay hiển thị board, category reveal, clue, daily double và Final Jeopardy. Animation vòng cuối
+   có thể dùng splash cũ hoặc reset bảng về blank board, hiện chủ đề ở cột 4 hàng 3 và câu hỏi ở
+   cột 4 hàng 4; tùy chọn zoom chủ đề nằm trong Settings → Animation.
 5. `EventBus` là cầu nối: UI, audio, board, scoring và final reveal đều tương tác qua signal.
 6. `AudioManager` lắng nghe `event_bus.play_sound_event` để phát âm thanh tương ứng.
 
@@ -166,4 +168,3 @@ python main.py
 Dự án hiện đang ở trạng thái source-clean: không còn backup cũ, cache, hoặc file rác trong thư mục làm việc. Nếu bạn cần tiếp tục cleanup, nên ưu tiên giữ nguyên các file dưới `core/`, `ui/`, `data/` và `locales/` vì đây là phần logic thực sự của ứng dụng.
 
 Nội dung âm thanh được mô tả chi tiết trong [AUDIO_TRIGGERS_GUIDE.md](AUDIO_TRIGGERS_GUIDE.md).
-

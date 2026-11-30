@@ -56,7 +56,7 @@ class EventBus(QObject):
     set_display_fullscreen_toggle = Signal()             # F11 Fullscreen/Windowed toggle
 
     # --- Final Jeopardy, Sound Engine & Theme ---
-    trigger_final_step = Signal(int, dict)               # step: 1 (Logo Splash), 2 (Category), 3 (Clue)
+    trigger_final_step = Signal(int, dict)               # Final: 1 splash/board logo, 2 category, 3 clue, 4 timer, 5 board clue zoom
     start_final_crossfade = Signal()                     # Trigger Blue -> Red background crossfade at 15s
     restart_final_timer = Signal()                       # Reset 30s Final timer and restore blue background
     play_sound_event = Signal(str)                       # Sound key
