@@ -635,6 +635,7 @@ class TVPointZoomWidget(QWidget):
         self.display_font_size = 48
         self.display_font_mode = "dynamic"
         self.smooth_transform = True
+        self._animation_snapshot: Optional[QPixmap] = None
         self.hide()
 
     def set_config(
@@ -651,6 +652,7 @@ class TVPointZoomWidget(QWidget):
         display_font_size: int = 48,
         display_font_mode: str = "dynamic",
     ):
+        self._animation_snapshot = None
         self.points = points
         self.use_image = use_image
         self.tile_pixmap = pixmap
@@ -664,12 +666,35 @@ class TVPointZoomWidget(QWidget):
         self.display_font_mode = (display_font_mode or "dynamic").lower()
         self.update()
 
+    def prepare_animation_snapshot(self, size: Tuple[int, int]):
+        width, height = size
+        if width <= 0 or height <= 0:
+            return
+        self.resize(width, height)
+        device_pixel_ratio = self.devicePixelRatioF()
+        snapshot = QPixmap(
+            round(width * device_pixel_ratio),
+            round(height * device_pixel_ratio),
+        )
+        snapshot.setDevicePixelRatio(device_pixel_ratio)
+        snapshot.fill(Qt.transparent)
+        self.render(snapshot)
+        self._animation_snapshot = snapshot
+
+    def clear_animation_snapshot(self):
+        self._animation_snapshot = None
+        self.update()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         if self.smooth_transform:
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.setRenderHint(QPainter.TextAntialiasing)
+
+        if self._animation_snapshot and not self._animation_snapshot.isNull():
+            painter.drawPixmap(self.rect(), self._animation_snapshot)
+            return
 
         # Requirement #3: Fill 100% of the window (full yellow border area, zero black bars!)
         card_rect = self.rect()
@@ -737,6 +762,8 @@ class TVCardFlipTransitionWidget(QWidget):
         self._angle = 0.0
         self.front_pixmap: Optional[QPixmap] = None
         self.back_pixmap: Optional[QPixmap] = None
+        self._scaled_front_pixmap: Optional[QPixmap] = None
+        self._scaled_back_pixmap: Optional[QPixmap] = None
         self.smooth_transform = True
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.hide()
@@ -756,6 +783,7 @@ class TVCardFlipTransitionWidget(QWidget):
 
         self.front_pixmap = front_pixmap
         self.back_pixmap = back_pixmap
+        self._prepare_scaled_faces()
         self._angle = 0.0
         self.show()
         self.raise_()
@@ -773,6 +801,17 @@ class TVCardFlipTransitionWidget(QWidget):
 
         self.anim.finished.connect(_on_finished)
         self.anim.start()
+
+    def _prepare_scaled_faces(self):
+        width, height = self.width(), self.height()
+        if width <= 0 or height <= 0:
+            return
+        self._scaled_front_pixmap = AssetRenderer.get_scaled_pixmap(
+            self.front_pixmap, width, height, fit_mode="zoom", smooth=self.smooth_transform
+        )
+        self._scaled_back_pixmap = AssetRenderer.get_scaled_pixmap(
+            self.back_pixmap, width, height, fit_mode="zoom", smooth=self.smooth_transform
+        )
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -795,8 +834,8 @@ class TVCardFlipTransitionWidget(QWidget):
             return
 
         is_front = ang < 90.0
-        pix = self.front_pixmap if is_front else self.back_pixmap
-        if not pix or pix.isNull():
+        scaled_pix = self._scaled_front_pixmap if is_front else self._scaled_back_pixmap
+        if not scaled_pix or scaled_pix.isNull():
             return
 
         rot_deg = ang if is_front else (ang - 180.0)
@@ -811,10 +850,14 @@ class TVCardFlipTransitionWidget(QWidget):
         t.translate(-w / 2.0, -h / 2.0)
 
         painter.setTransform(t)
-        scaled_pix = AssetRenderer.get_scaled_pixmap(pix, w, h, fit_mode="zoom", smooth=self.smooth_transform)
         px = (w - scaled_pix.width()) // 2
         py = (h - scaled_pix.height()) // 2
         painter.drawPixmap(px, py, scaled_pix)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.front_pixmap and self.back_pixmap:
+            self._prepare_scaled_faces()
 
 
 # =============================================================================
@@ -861,7 +904,7 @@ class TVCategoryCardWidget(QWidget):
         if self.logo_path and os.path.exists(self.logo_path):
             p = QPixmap(self.logo_path)
         else:
-            default_logo = PROJECT_ROOT / "ui" / "assets" / "images" / "header_logo.png"
+            default_logo = PROJECT_ROOT / "ui" / "assets" / "image" / "header_logo.png"
             if default_logo.exists():
                 p = QPixmap(str(default_logo))
         self.logo_overlay.set_pixmap(p)
@@ -1216,7 +1259,7 @@ class TVClueScreenWidget(QWidget):
 # =============================================================================
 
 class TVFinalScreenWidget(QWidget):
-    """Final Jeopardy Sequencer (3 Steps + 15s Blue-to-Red Cross-fade).
+    """Final Jeopardy sequencer with configurable blue-to-red cross-fade.
     Fixes Requirement #6: Uses the exact same font family, mode (Dynamic vs Custom),
     weight, color, and drop shadow as TVClueScreenWidget so there is zero font discrepancy!
     """
@@ -1401,7 +1444,7 @@ class TVFinalScreenWidget(QWidget):
         if splash_path and os.path.exists(splash_path):
             self.splash_pixmap = QPixmap(splash_path)
         else:
-            def_splash = PROJECT_ROOT / "ui" / "assets" / "images" / "final_jeopardy_logo.png"
+            def_splash = PROJECT_ROOT / "ui" / "assets" / "image" / "final_jeopardy_logo.png"
             self.splash_pixmap = QPixmap(str(def_splash)) if def_splash.exists() else None
         self.splash_widget.set_pixmap(self.splash_pixmap)
 
@@ -1427,6 +1470,7 @@ class TVFinalScreenWidget(QWidget):
 
         if step == self.STEP_SPLASH:
             self.countdown_timer.stop()
+            self.restore_blue_background(animated=False)
             self._update_visibility()
 
         elif step == self.STEP_CATEGORY:
@@ -1447,7 +1491,8 @@ class TVFinalScreenWidget(QWidget):
             self._update_visibility()
 
         elif step == self.STEP_TIMER:
-            # Step 4: Bắt đầu bấm thời gian & chuyển nền
+            # The TV owns the auto-transition timer so it stays synchronized
+            # with its countdown and does not receive a duplicate host trigger.
             self.blue_opacity.setOpacity(1.0)
             self.progress_bar.setValue(300)
             self.countdown_ms = 30000
@@ -1483,12 +1528,34 @@ class TVFinalScreenWidget(QWidget):
         self.crossfade_anim.setEasingCurve(QEasingCurve.InOutQuad)
         self.crossfade_anim.start()
 
+    def restore_blue_background(self, animated: bool = True):
+        animation_running = (
+            hasattr(self, "crossfade_anim")
+            and self.crossfade_anim.state() == QPropertyAnimation.Running
+        )
+        if self.blue_opacity.opacity() >= 1.0 and not animation_running:
+            return
+        self.crossfade_timer.stop()
+        if animation_running:
+            self.crossfade_anim.stop()
+        current_opacity = self.blue_opacity.opacity()
+        if not animated or current_opacity >= 1.0:
+            self.blue_opacity.setOpacity(1.0)
+            return
+        self.crossfade_anim = QPropertyAnimation(self.blue_opacity, b"opacity", self)
+        self.crossfade_anim.setDuration(1000)
+        self.crossfade_anim.setStartValue(current_opacity)
+        self.crossfade_anim.setEndValue(1.0)
+        self.crossfade_anim.setEasingCurve(QEasingCurve.InOutQuad)
+        self.crossfade_anim.start()
+
     def _on_countdown_tick(self):
         self.countdown_ms -= 100
         val = max(0, int(self.countdown_ms / 100))
         self.progress_bar.setValue(val)
         if self.countdown_ms <= 0:
             self.countdown_timer.stop()
+            self.restore_blue_background()
 
     def _update_visibility(self):
         self.splash_widget.setVisible(self.step == self.STEP_SPLASH)
@@ -1534,6 +1601,10 @@ class TVStandbyIntroWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pixmap: Optional[QPixmap] = None
+        self.advertising_pixmap = QPixmap(
+            str(PROJECT_ROOT / "ui" / "assets" / "image" / "standby_mosaic_wallpaper.png")
+        )
+        self.advertising_overlay_enabled = False
         self.current_video_frame_img: Optional[QImage] = None
         self.is_playing_video = False
         self._merge_progress = 1.0  # 0.0 = 100% Video, 1.0 = 100% Static Standby Image
@@ -1573,6 +1644,10 @@ class TVStandbyIntroWidget(QWidget):
 
     def set_pixmap(self, pixmap: Optional[QPixmap]):
         self.pixmap = pixmap
+        self.update()
+
+    def set_advertising_overlay(self, enabled: bool):
+        self.advertising_overlay_enabled = bool(enabled)
         self.update()
 
     def show_static_standby(self):
@@ -1679,6 +1754,25 @@ class TVStandbyIntroWidget(QWidget):
                     painter.drawText(rect, Qt.AlignCenter, self.fallback_text)
             painter.restore()
 
+        if self.advertising_overlay_enabled and self._merge_progress > 0.0:
+            overlay_width = min(rect.width() // 3, 520)
+            overlay_height = max(1, int(overlay_width * 9 / 16))
+            margin = max(20, int(min(rect.width(), rect.height()) * 0.035))
+            overlay_rect = QRect(
+                rect.right() - overlay_width - margin,
+                rect.bottom() - overlay_height - margin,
+                overlay_width,
+                overlay_height,
+            )
+            painter.save()
+            painter.setOpacity(self._merge_progress * 0.9)
+            painter.fillRect(overlay_rect, QColor("#050a18"))
+            if self.advertising_pixmap and not self.advertising_pixmap.isNull():
+                draw_cover_image(
+                    painter, overlay_rect.adjusted(6, 6, -6, -6),
+                    self.advertising_pixmap, smooth=self.smooth_transform,
+                )
+            painter.restore()
 
 # =============================================================================
 # 8. OPENGL HARDWARE ACCELERATION SURFACE (REQUIREMENT #9)
@@ -1961,6 +2055,7 @@ class TVDisplayWindow(QMainWindow):
         if hasattr(self, "zoom_anim") and self.zoom_anim.state() == QPropertyAnimation.Running:
             self.zoom_anim.stop()
         self.point_zoom_widget.hide()
+        self.point_zoom_widget.clear_animation_snapshot()
         if self.final_board_restore_state:
             for cell, state, text, font_config in self.final_board_restore_state["cells"]:
                 if state == TVClueCell.STATE_TEXT:
@@ -2058,6 +2153,8 @@ class TVDisplayWindow(QMainWindow):
         cell_rect = cell.geometry()
         top_left = cell.mapTo(self, QPoint(0, 0))
         origin_rect = QRect(top_left.x(), top_left.y(), cell_rect.width(), cell_rect.height())
+        target_rect = QRect(0, 0, self.width(), self.height())
+        self.point_zoom_widget.prepare_animation_snapshot((target_rect.width(), target_rect.height()))
         self.point_zoom_widget.setGeometry(origin_rect)
         self.point_zoom_widget.show()
         self.point_zoom_widget.raise_()
@@ -2066,12 +2163,13 @@ class TVDisplayWindow(QMainWindow):
         self.zoom_anim = QPropertyAnimation(self.point_zoom_widget, b"geometry", self)
         self.zoom_anim.setDuration(max(100, int(self.zoom_duration_ms)))
         self.zoom_anim.setStartValue(origin_rect)
-        self.zoom_anim.setEndValue(QRect(0, 0, self.width(), self.height()))
+        self.zoom_anim.setEndValue(target_rect)
         self.zoom_anim.setEasingCurve(QEasingCurve.OutCubic)
         self.zoom_anim.finished.connect(self._finish_final_board_zoom)
         self.zoom_anim.start()
 
     def _finish_final_board_zoom(self):
+        self.point_zoom_widget.clear_animation_snapshot()
         kind = self.final_board_zoom_kind
         if kind == "topic":
             self.point_zoom_widget.setGeometry(0, 0, self.width(), self.height())
@@ -2234,6 +2332,7 @@ class TVDisplayWindow(QMainWindow):
         origin_rect = QRect(top_left.x(), top_left.y(), cell_rect.width(), cell_rect.height())
         target_rect = QRect(0, 0, self.width(), self.height())
 
+        self.point_zoom_widget.prepare_animation_snapshot((target_rect.width(), target_rect.height()))
         self.point_zoom_widget.setGeometry(origin_rect)
         self.point_zoom_widget.show()
         self.point_zoom_widget.raise_()
@@ -2250,6 +2349,7 @@ class TVDisplayWindow(QMainWindow):
         self.zoom_anim.start()
 
     def _on_zoom_animation_finished(self):
+        self.point_zoom_widget.clear_animation_snapshot()
         if not self.pending_clue_payload:
             return
 
@@ -2258,7 +2358,7 @@ class TVDisplayWindow(QMainWindow):
             self.point_zoom_widget.hide()
             splash_path = self.theme.get("visual_fx", {}).get("daily_double_splash", "")
             if not splash_path or not os.path.exists(splash_path):
-                splash_path = str(PROJECT_ROOT / "ui" / "assets" / "images" / "daily_double.png")
+                splash_path = str(PROJECT_ROOT / "ui" / "assets" / "image" / "daily_double.png")
             self.show_daily_double_splash(splash_path)
             event_bus.play_sound_event.emit("daily_double")
         else:
@@ -2322,7 +2422,7 @@ class TVDisplayWindow(QMainWindow):
             pix = QPixmap(splash_path)
             self.dd_splash_widget.set_pixmap(pix)
         else:
-            def_splash = PROJECT_ROOT / "ui" / "assets" / "images" / "daily_double.png"
+            def_splash = PROJECT_ROOT / "ui" / "assets" / "image" / "daily_double.png"
             pix = QPixmap(str(def_splash)) if def_splash.exists() else None
             self.dd_splash_widget.set_pixmap(pix)
         self.stack.setCurrentIndex(self.INDEX_DAILY_DOUBLE)
@@ -2374,29 +2474,20 @@ class TVDisplayWindow(QMainWindow):
 
     handle_toggle_answer = handle_toggle_tv_answer
 
-    # --- STANDBY ENGINE, INTRO VIDEO MERGE & OUTRO MUSIC (REQ #5 & #7) ---
-    @Slot(str)
-    def handle_standby_mode(self, mode: str):
-        mode = (mode or "").lower()
-        if mode == "normal":
-            self._set_mosaic_mode(False)
-            self.standby_normal_widget.show_static_standby()
-            self.stack.setCurrentIndex(self.INDEX_STANDBY_NORMAL)
-        elif mode == "mosaic":
-            self.standby_normal_widget.stop_video()
-            self._set_mosaic_mode(True)
-            self.stack.setCurrentIndex(self.INDEX_BOARD)
-        else:  # "off"
-            self.standby_normal_widget.stop_video()
-            self._set_mosaic_mode(False)
-            self.stack.setCurrentIndex(self.INDEX_BOARD)
-            self._update_exhausted_categories()
+    # --- STANDBY SCREEN, AD OVERLAY, INTRO VIDEO & OUTRO MUSIC ---
+    @Slot()
+    def handle_show_standby_screen(self):
+        self.standby_normal_widget.show_static_standby()
+        self.stack.setCurrentIndex(self.INDEX_STANDBY_NORMAL)
+
+    @Slot(bool)
+    def handle_advertising_overlay(self, enabled: bool):
+        self.standby_normal_widget.set_advertising_overlay(enabled)
 
     @Slot(dict)
     def handle_standby_intro_video(self, config: dict):
         """Plays Intro Video on TV Display and cross-fades into Static Standby Wallpaper after N seconds."""
         self.audio_manager.stop_all()
-        self._set_mosaic_mode(False)
         self.stack.setCurrentIndex(self.INDEX_STANDBY_NORMAL)
 
         anim_cfg = self.theme.get("animations", {})
@@ -2410,7 +2501,6 @@ class TVDisplayWindow(QMainWindow):
     def handle_standby_outro_music(self, music_path: str = ""):
         """Displays Static Standby Wallpaper and plays Outro Music track only (Requirement #7)."""
         self.standby_normal_widget.show_static_standby()
-        self._set_mosaic_mode(False)
         self.stack.setCurrentIndex(self.INDEX_STANDBY_NORMAL)
 
         outro_file = (
@@ -2427,13 +2517,6 @@ class TVDisplayWindow(QMainWindow):
     def handle_stop_standby_media(self):
         self.standby_normal_widget.show_static_standby()
         self.audio_manager.stop_all()
-
-    def _set_mosaic_mode(self, enabled: bool):
-        pix = self.standby_pixmap if enabled else None
-        for cell in self.cat_cells:
-            cell.set_mosaic(enabled, pix)
-        for cell in self.cells.values():
-            cell.set_mosaic(enabled, pix)
 
     @Slot()
     def handle_reset_game_state(self):
@@ -2461,6 +2544,7 @@ class TVDisplayWindow(QMainWindow):
                 if hasattr(self, "zoom_anim") and self.zoom_anim.state() == QPropertyAnimation.Running:
                     self.zoom_anim.stop()
                 self.point_zoom_widget.hide()
+                self.point_zoom_widget.clear_animation_snapshot()
                 self.final_board_zoom_kind = None
                 self.final_board_clue_data = dict(data)
                 self._set_final_board_text(
@@ -2500,6 +2584,10 @@ class TVDisplayWindow(QMainWindow):
     def handle_final_crossfade(self):
         if self.stack.currentIndex() == self.INDEX_FINAL:
             self.final_screen_widget.start_crossfade()
+
+    @Slot()
+    def handle_restore_final_blue(self):
+        self.final_screen_widget.restore_blue_background()
 
     # -------------------------------------------------------------------------
     # ROUND AND THEME CONFIGURATION
@@ -2647,7 +2735,7 @@ class TVDisplayWindow(QMainWindow):
         if sb_img and os.path.exists(sb_img):
             self.standby_pixmap = QPixmap(sb_img)
         else:
-            def_sb = PROJECT_ROOT / "ui" / "assets" / "images" / "standby_static.png"
+            def_sb = PROJECT_ROOT / "ui" / "assets" / "image" / "standby_static.png"
             self.standby_pixmap = QPixmap(str(def_sb)) if def_sb.exists() else None
         self.standby_normal_widget.set_pixmap(self.standby_pixmap)
 
@@ -2774,7 +2862,8 @@ class TVDisplayWindow(QMainWindow):
         event_bus.display_question.connect(self.show_question)
         event_bus.close_question.connect(self.close_question)
         event_bus.toggle_tv_answer.connect(self.handle_toggle_tv_answer)
-        event_bus.trigger_standby_mode.connect(self.handle_standby_mode)
+        event_bus.show_standby_screen.connect(self.handle_show_standby_screen)
+        event_bus.set_advertising_overlay.connect(self.handle_advertising_overlay)
         event_bus.trigger_standby_intro_video.connect(self.handle_standby_intro_video)
         event_bus.trigger_standby_outro_music.connect(self.handle_standby_outro_music)
         event_bus.stop_standby_media.connect(self.handle_stop_standby_media)
@@ -2785,6 +2874,7 @@ class TVDisplayWindow(QMainWindow):
         event_bus.update_theme_config.connect(self.apply_theme_config)
         event_bus.reload_theme_config.connect(self.reload_theme_from_disk)
         event_bus.trigger_category_step.connect(self.handle_category_step)
+        event_bus.restore_final_blue.connect(self.handle_restore_final_blue)
         event_bus.restart_final_timer.connect(self.handle_restart_final_timer)
         event_bus.toggle_tv_window.connect(self.handle_toggle_tv_window)
         event_bus.set_tv_fullscreen.connect(self.toggle_fullscreen)

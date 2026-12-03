@@ -9,12 +9,8 @@ Includes:
 """
 
 import os
-import re
 import sys
-import sqlite3
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from openpyxl import load_workbook
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -39,12 +35,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QSpinBox,
+    QDoubleSpinBox,
     QComboBox,
     QPushButton,
     QTextEdit,
-    QTableWidget,
-    QTableWidgetItem,
-    QHeaderView,
     QFileDialog,
     QColorDialog,
     QFontDialog,
@@ -275,7 +269,6 @@ class HostControllerWindow(QMainWindow):
         # Load Data
         self._load_board_for_round(1)
         self._load_final_jeopardy_data()
-        self._refresh_database_table()
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
@@ -313,6 +306,10 @@ class HostControllerWindow(QMainWindow):
         act_save_db = QAction("Save Database Changes", self)
         act_save_db.triggered.connect(self._menu_save_db)
         menu_file.addAction(act_save_db)
+
+        act_question_database = QAction("Open Question Database...", self)
+        act_question_database.triggered.connect(self._open_question_database)
+        menu_file.addAction(act_question_database)
 
         menu_file.addSeparator()
 
@@ -375,11 +372,15 @@ class HostControllerWindow(QMainWindow):
     def _menu_load_db(self):
         f, _ = QFileDialog.getOpenFileName(self, "Load SQLite Database", "", "SQLite Database (*.db *.sqlite);;All Files (*)")
         if f:
+            question_database_window = getattr(self, "question_database_window", None)
+            if question_database_window is not None:
+                question_database_window.close()
             self.db_path = f
             self.q_engine = QuestionEngine(self.db_path)
+            if getattr(self, "game_fsm", None) is not None:
+                self.game_fsm.question_engine = self.q_engine
             self._load_board_for_round(self.current_round)
             self._load_final_jeopardy_data()
-            self._refresh_database_table()
             QMessageBox.information(self, "Database Loaded", f"Successfully loaded database:\n{f}")
 
     def _menu_save_db(self):
@@ -474,7 +475,7 @@ class HostControllerWindow(QMainWindow):
             event.ignore()
 
     def _build_top_header(self):
-        """Unified top ribbon consolidating Standby, Intro Video Merge, Outro Music, and Round coordination."""
+        """Build the broadcast controls and current-round navigation."""
         header_widget = QWidget()
         header_widget.setStyleSheet("background-color: #161b22; border-bottom: 1px solid #30363d;")
         header_layout = QVBoxLayout(header_widget)
@@ -485,21 +486,15 @@ class HostControllerWindow(QMainWindow):
         title_lbl.setStyleSheet("font-size: 15px; font-weight: 900; color: #58a6ff; letter-spacing: 1px;")
         title_lbl.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
 
-        # Commercial Break / Standby Waiting Screen Button
-        self._break_active = False
-        self.btn_commercial_break = QPushButton("CHẾ ĐỘ CHỜ / QUẢNG CÁO (STANDBY)")
-        self.btn_commercial_break.setToolTip("Toggle static standby waiting screen on TV display")
-        self.btn_commercial_break.setStyleSheet("""
-            QPushButton {
-                background-color: #21262d; border: 1px solid #30363d; color: #c9d1d9;
-                font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-            }
-            QPushButton:hover { background-color: #30363d; border-color: #d29922; color: #d29922; }
-        """)
-        self.btn_commercial_break.clicked.connect(self._on_toggle_commercial_break)
-        header_layout.addWidget(self.btn_commercial_break)
+        self.ad_overlay_toggle = QCheckBox("Advertising overlay: OFF")
+        self.ad_overlay_toggle.setToolTip("Show or hide the advertising graphic over the standby background.")
+        self.ad_overlay_toggle.toggled.connect(self._on_advertising_overlay_toggled)
+        event_bus.set_advertising_overlay.emit(False)
 
-        # Requirement #7: Intro Video -> Standby Merge Button
+        self.btn_question_database = QPushButton("Question Database")
+        self.btn_question_database.setToolTip("Open the standalone question database manager.")
+        self.btn_question_database.clicked.connect(self._open_question_database)
+
         self.btn_play_intro_video = QPushButton("▶ INTRO VIDEO")
         self.btn_play_intro_video.setToolTip("Play Intro Video on TV then smoothly merge into Static Standby Wallpaper")
         self.btn_play_intro_video.setStyleSheet("""
@@ -510,9 +505,7 @@ class HostControllerWindow(QMainWindow):
             QPushButton:hover { background-color: #388bfd; }
         """)
         self.btn_play_intro_video.clicked.connect(self._on_top_play_intro_video)
-        header_layout.addWidget(self.btn_play_intro_video)
 
-        # Requirement #7: Outro Music on Static Standby Button
         self.btn_play_outro_music = QPushButton("🎵 OUTRO MUSIC")
         self.btn_play_outro_music.setToolTip("Show Static Standby Wallpaper on TV and play Outro Music")
         self.btn_play_outro_music.setStyleSheet("""
@@ -527,7 +520,8 @@ class HostControllerWindow(QMainWindow):
         action_row = QHBoxLayout()
         action_row.setSpacing(8)
         action_row.addWidget(title_lbl)
-        action_row.addWidget(self.btn_commercial_break)
+        action_row.addWidget(self.ad_overlay_toggle)
+        action_row.addWidget(self.btn_question_database)
         action_row.addWidget(self.btn_play_intro_video)
         action_row.addWidget(self.btn_play_outro_music)
         action_row.addStretch()
@@ -565,30 +559,9 @@ class HostControllerWindow(QMainWindow):
 
         self.header_widget = header_widget
 
-    def _on_toggle_commercial_break(self):
-        if not getattr(self, "_break_active", False):
-            self._break_active = True
-            event_bus.trigger_standby_mode.emit("normal")
-            self.btn_commercial_break.setText("RESUME GAMEPLAY (RETURN TO BOARD)")
-            self.btn_commercial_break.setStyleSheet("""
-                QPushButton {
-                    background-color: #238636; border: 1px solid #2ea043; color: #ffffff;
-                    font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-                }
-                QPushButton:hover { background-color: #2ea043; }
-            """)
-        else:
-            self._break_active = False
-            event_bus.stop_standby_media.emit()
-            event_bus.trigger_standby_mode.emit("off")
-            self.btn_commercial_break.setText("CHẾ ĐỘ CHỜ / QUẢNG CÁO (STANDBY)")
-            self.btn_commercial_break.setStyleSheet("""
-                QPushButton {
-                    background-color: #21262d; border: 1px solid #30363d; color: #c9d1d9;
-                    font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-                }
-                QPushButton:hover { background-color: #30363d; border-color: #d29922; color: #d29922; }
-            """)
+    def _on_advertising_overlay_toggled(self, enabled: bool):
+        self.ad_overlay_toggle.setText(f"Advertising overlay: {'ON' if enabled else 'OFF'}")
+        event_bus.set_advertising_overlay.emit(enabled)
 
     def _on_top_play_intro_video(self):
         anim_cfg = self.theme.get("animations", {})
@@ -601,15 +574,6 @@ class HostControllerWindow(QMainWindow):
             )
             self._open_settings_dialog(initial_tab=2)
             return
-        self._break_active = True
-        self.btn_commercial_break.setText("RESUME GAMEPLAY (RETURN TO BOARD)")
-        self.btn_commercial_break.setStyleSheet("""
-            QPushButton {
-                background-color: #238636; border: 1px solid #2ea043; color: #ffffff;
-                font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-            }
-            QPushButton:hover { background-color: #2ea043; }
-        """)
         event_bus.trigger_standby_intro_video.emit({
             "video_path": vid,
             "merge_seconds": float(anim_cfg.get("intro_merge_seconds", 5.0)),
@@ -627,15 +591,6 @@ class HostControllerWindow(QMainWindow):
             )
             self._open_settings_dialog(initial_tab=2)
             return
-        self._break_active = True
-        self.btn_commercial_break.setText("RESUME GAMEPLAY (RETURN TO BOARD)")
-        self.btn_commercial_break.setStyleSheet("""
-            QPushButton {
-                background-color: #238636; border: 1px solid #2ea043; color: #ffffff;
-                font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-            }
-            QPushButton:hover { background-color: #2ea043; }
-        """)
         event_bus.trigger_standby_outro_music.emit(outro)
 
     def _open_settings_dialog(self, initial_tab: int = 0):
@@ -646,6 +601,31 @@ class HostControllerWindow(QMainWindow):
             self.theme = dlg.theme
             self._update_crossfade_mode_ui()
             self._update_final_animation_controls()
+
+    def _open_question_database(self):
+        window = getattr(self, "question_database_window", None)
+        if window is not None:
+            window.show()
+            window.raise_()
+            window.activateWindow()
+            return
+
+        from ui.question_database import QuestionDatabaseWindow
+
+        window = QuestionDatabaseWindow(self.db_path, self)
+        window.setAttribute(Qt.WA_DeleteOnClose)
+        window.destroyed.connect(lambda: self._on_question_database_closed())
+        self.question_database_window = window
+        window.show()
+
+    def _on_question_database_closed(self):
+        self.question_database_window = None
+        if not getattr(self.q_engine, "session_locked", False):
+            round_id = self.current_round if self.current_round in (1, 2, 3) else 1
+            self.q_engine.load_round(round_id)
+            if round_id in (1, 2):
+                self._load_board_for_round(round_id)
+            self._load_final_jeopardy_data()
 
     def _build_central_tabs(self):
         container = QWidget()
@@ -658,12 +638,10 @@ class HostControllerWindow(QMainWindow):
         self.tab1 = self._build_tab1_pregame()
         self.tab2 = self._build_tab2_board()
         self.tab3 = self._build_tab3_final()
-        self.tab4 = self._build_tab4_database()
 
         self.tabs.addTab(self.tab1, "1. Pregame & Roster")
         self.tabs.addTab(self.tab2, "2. Rounds 1 & 2 Board")
         self.tabs.addTab(self.tab3, "3. Final Jeopardy")
-        self.tabs.addTab(self.tab4, "4. Database (SQLite)")
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         c_layout.addWidget(self.tabs)
@@ -762,20 +740,12 @@ class HostControllerWindow(QMainWindow):
         return scroll
 
     def _on_lock_roster(self):
-        DBManager().activate_game_categories()
-
-        # Giữ nguyên màn hình chờ (logo to), không tắt Standby khi bắt đầu trận đấu
-        self._break_active = True
-        if hasattr(self, "btn_commercial_break"):
-            self.btn_commercial_break.setText("RESUME GAMEPLAY (RETURN TO BOARD)")
-            self.btn_commercial_break.setStyleSheet("""
-                QPushButton {
-                    background-color: #238636; border: 1px solid #2ea043; color: #ffffff;
-                    font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-                }
-                QPushButton:hover { background-color: #2ea043; }
-            """)
-        event_bus.trigger_standby_mode.emit("normal")
+        try:
+            DBManager(self.db_path).activate_game_categories()
+        except ValueError as ex:
+            QMessageBox.warning(self, "Question Bank Not Ready", str(ex))
+            return
+        event_bus.show_standby_screen.emit()
 
         player_names = []
         for p_id in ("p1", "p2", "p3"):
@@ -1231,18 +1201,7 @@ class HostControllerWindow(QMainWindow):
                         self.score_cards[pid]["btn_add"].setText("+$400")
                         self.score_cards[pid]["btn_sub"].setText("-$400")
 
-                # Switch TV to advertising / standby screen
-                self._break_active = True
-                event_bus.trigger_standby_mode.emit("normal")
-                if hasattr(self, "btn_commercial_break"):
-                    self.btn_commercial_break.setText("RESUME GAMEPLAY (RETURN TO BOARD)")
-                    self.btn_commercial_break.setStyleSheet("""
-                        QPushButton {
-                            background-color: #238636; border: 1px solid #2ea043; color: #ffffff;
-                            font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-                        }
-                        QPushButton:hover { background-color: #2ea043; }
-                    """)
+                event_bus.show_standby_screen.emit()
         elif self.current_round == 2:
             reply = QMessageBox.question(
                 self,
@@ -1260,18 +1219,7 @@ class HostControllerWindow(QMainWindow):
                 self._update_round_button_styles()
                 event_bus.unlock_round.emit(3)
 
-                # FIX #5: Khi bấm qua vòng 3, đưa màn hình chờ về chế độ quảng cáo
-                self._break_active = True
-                event_bus.trigger_standby_mode.emit("normal")
-                if hasattr(self, "btn_commercial_break"):
-                    self.btn_commercial_break.setText("RESUME GAMEPLAY (RETURN TO BOARD)")
-                    self.btn_commercial_break.setStyleSheet("""
-                        QPushButton {
-                            background-color: #238636; border: 1px solid #2ea043; color: #ffffff;
-                            font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-                        }
-                        QPushButton:hover { background-color: #2ea043; }
-                    """)
+                event_bus.show_standby_screen.emit()
 
                 # Chuyển sang tab Final Jeopardy
                 self.tabs.setCurrentIndex(2)
@@ -1309,18 +1257,7 @@ class HostControllerWindow(QMainWindow):
         self.current_round = round_id
         self._update_round_button_styles()
 
-        self._break_active = False
-        if hasattr(self, "btn_commercial_break"):
-            self.btn_commercial_break.setText("CHẾ ĐỘ CHỜ / QUẢNG CÁO (STANDBY)")
-            self.btn_commercial_break.setStyleSheet("""
-                QPushButton {
-                    background-color: #21262d; border: 1px solid #30363d; color: #c9d1d9;
-                    font-weight: bold; padding: 5px 12px; border-radius: 5px; font-size: 12px;
-                }
-                QPushButton:hover { background-color: #30363d; border-color: #d29922; color: #d29922; }
-            """)
         event_bus.stop_standby_media.emit()
-        event_bus.trigger_standby_mode.emit("off")
 
         if round_id in (1, 2):
             self.tabs.setCurrentIndex(1)
@@ -1782,12 +1719,13 @@ class HostControllerWindow(QMainWindow):
             note.setStyleSheet("color: #c9d1d9; font-size: 12px; font-weight: bold;")
             self.wager_notes[p_id] = note
 
-            spin = QSpinBox()
+            spin = QDoubleSpinBox()
+            spin.setDecimals(0)
             spin.setRange(0, 1000)
             spin.setSingleStep(100)
             spin.setPrefix("$ ")
             spin.setStyleSheet("""
-                QSpinBox {
+                QDoubleSpinBox {
                     background-color: #0d1117;
                     color: #ffffff;
                     border: 1px solid #30363d;
@@ -1797,7 +1735,7 @@ class HostControllerWindow(QMainWindow):
                     font-weight: bold;
                     min-height: 36px;
                 }
-                QSpinBox:focus {
+                QDoubleSpinBox:focus {
                     border: 1px solid #58a6ff;
                 }
             """)
@@ -1858,6 +1796,11 @@ class HostControllerWindow(QMainWindow):
         self.btn_manual_crossfade.clicked.connect(self._on_manual_crossfade_clicked)
         self.btn_manual_crossfade.setEnabled(False)
 
+        self.btn_manual_restore_blue = QPushButton("TRỞ VỀ NỀN XANH")
+        self.btn_manual_restore_blue.setStyleSheet("background-color: #1f6feb; color: white; font-weight: bold; padding: 8px 16px; border-radius: 4px;")
+        self.btn_manual_restore_blue.clicked.connect(self._on_manual_restore_blue_clicked)
+        self.btn_manual_restore_blue.setEnabled(False)
+
         self.btn_restart_final = QPushButton("RESTART 30S TIMER")
         self.btn_restart_final.setStyleSheet("""
             QPushButton {
@@ -1891,6 +1834,7 @@ class HostControllerWindow(QMainWindow):
 
         t_layout.addWidget(self.btn_start_30s)
         t_layout.addWidget(self.btn_manual_crossfade)
+        t_layout.addWidget(self.btn_manual_restore_blue)
         t_layout.addWidget(self.btn_restart_final)
         t_layout.addWidget(self.btn_stop_30s)
         t_layout.addWidget(self.btn_toggle_final_answer)
@@ -1955,7 +1899,7 @@ class HostControllerWindow(QMainWindow):
                     self.wager_notes[p_id].setStyleSheet("color: #da3633; font-size: 12px; font-weight: bold;")
             if p_id in self.wager_spins:
                 max_w = max(score, 10000 if override_on else 0)
-                self.wager_spins[p_id].setRange(0, max_w)
+                self.wager_spins[p_id].setRange(0, float(max_w))
                 self.wager_spins[p_id].setEnabled(is_eligible)
 
     def _reset_final_jeopardy_sequence(self, keep_clue: bool = True):
@@ -1986,6 +1930,8 @@ class HostControllerWindow(QMainWindow):
             self.btn_start_30s.setEnabled(True)
         if hasattr(self, "btn_manual_crossfade"):
             self.btn_manual_crossfade.setEnabled(False)
+        if hasattr(self, "btn_manual_restore_blue"):
+            self.btn_manual_restore_blue.setEnabled(False)
         if hasattr(self, "btn_restart_final"):
             self.btn_restart_final.setEnabled(False)
         if hasattr(self, "btn_stop_30s"):
@@ -2055,6 +2001,9 @@ class HostControllerWindow(QMainWindow):
         self._apply_manual_preview_text()
         self._reset_final_jeopardy_sequence(keep_clue=True)
         QMessageBox.information(self, "Manual Final Clue Applied", "Manual Final Jeopardy clue applied and sequence reset!")
+
+    def _get_db_conn(self):
+        return self.q_engine.db.get_connection()
 
     def _load_final_jeopardy_data(self):
         """Loads all available Round 3 & Round 4 (Tiebreaker) clues from SQLite DB so host can cycle/pick."""
@@ -2136,7 +2085,7 @@ class HostControllerWindow(QMainWindow):
 
     def _on_lock_wagers(self):
         for p_id in ("p1", "p2", "p3"):
-            self.final_wagers[p_id] = self.wager_spins[p_id].value()
+            self.final_wagers[p_id] = int(self.wager_spins[p_id].value())
             self.wager_spins[p_id].setEnabled(False)
 
         cat_name = self.edit_cat.text().strip() if self.chk_manual_override.isChecked() else (self.final_clue_data['category_name'] if self.final_clue_data else "FINAL JEOPARDY")
@@ -2188,6 +2137,8 @@ class HostControllerWindow(QMainWindow):
         self.btn_stop_30s.setEnabled(True)
         if hasattr(self, "btn_manual_crossfade"):
             self.btn_manual_crossfade.setEnabled(True)
+        if hasattr(self, "btn_manual_restore_blue"):
+            self.btn_manual_restore_blue.setEnabled(True)
         self.final_timer_seconds = 30
         self.timer_bar.setValue(30)
         self.timer_bar.setFormat("30 seconds")
@@ -2198,6 +2149,9 @@ class HostControllerWindow(QMainWindow):
     def _on_manual_crossfade_clicked(self):
         event_bus.start_final_crossfade.emit()
 
+    def _on_manual_restore_blue_clicked(self):
+        event_bus.restore_final_blue.emit()
+
     def _on_restart_30s(self):
         self.final_timer_seconds = 30
         self.timer_bar.setValue(30)
@@ -2206,6 +2160,8 @@ class HostControllerWindow(QMainWindow):
         self.btn_restart_final.setEnabled(True)
         if hasattr(self, "btn_manual_crossfade"):
             self.btn_manual_crossfade.setEnabled(True)
+        if hasattr(self, "btn_manual_restore_blue"):
+            self.btn_manual_restore_blue.setEnabled(True)
         self.final_timer.stop()
         self.final_timer.start(1000)
         event_bus.restart_final_timer.emit()
@@ -2218,6 +2174,9 @@ class HostControllerWindow(QMainWindow):
         self.btn_restart_final.setEnabled(True)
         if hasattr(self, "btn_manual_crossfade"):
             self.btn_manual_crossfade.setEnabled(False)
+        event_bus.restore_final_blue.emit()
+        if hasattr(self, "btn_manual_restore_blue"):
+            self.btn_manual_restore_blue.setEnabled(False)
         self.step5_box.setEnabled(True)
         self._setup_final_reveal_order()
 
@@ -2241,20 +2200,15 @@ class HostControllerWindow(QMainWindow):
         self.timer_bar.setValue(self.final_timer_seconds)
         self.timer_bar.setFormat(f"{self.final_timer_seconds} seconds")
 
-        anim_cfg = self.theme.get("animations", {}) if hasattr(self, "theme") and isinstance(self.theme, dict) else {}
-        cf_mode = anim_cfg.get("final_crossfade_mode", "auto")
-        cf_sec = int(anim_cfg.get("final_crossfade_seconds", 15))
-        if cf_mode == "auto":
-            elapsed = 30 - self.final_timer_seconds
-            if elapsed == cf_sec:
-                event_bus.start_final_crossfade.emit()
-
         if self.final_timer_seconds <= 0:
             self.final_timer.stop()
             self.timer_bar.setFormat("TIME OUT! PENS DOWN!")
             self.btn_stop_30s.setEnabled(False)
             if hasattr(self, "btn_manual_crossfade"):
                 self.btn_manual_crossfade.setEnabled(False)
+            event_bus.restore_final_blue.emit()
+            if hasattr(self, "btn_manual_restore_blue"):
+                self.btn_manual_restore_blue.setEnabled(False)
             self.step5_box.setEnabled(True)
             self._setup_final_reveal_order()
 
@@ -2414,571 +2368,8 @@ class HostControllerWindow(QMainWindow):
         )
 
     # =========================================================================
-    # TAB 4: DATABASE MANAGER
-    # =========================================================================
+    # Question management is provided by the standalone QuestionDatabaseWindow.
 
-    def _build_tab4_database(self):
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
-
-        top = QHBoxLayout()
-        lbl = QLabel("Filter by Round:")
-        self.filter_combo = QComboBox()
-        self.filter_combo.addItems(["All Rounds", "Round 1 (Jeopardy)", "Round 2 (Double Jeopardy)", "Round 3 (Final Jeopardy)"])
-        self.filter_combo.currentIndexChanged.connect(self._refresh_database_table)
-
-        btn_add = QPushButton("+ Add Clue Row")
-        btn_add.clicked.connect(self._on_add_db_row)
-
-        btn_del = QPushButton("- Delete Selected Row")
-        btn_del.clicked.connect(self._on_delete_db_row)
-
-        btn_reset = QPushButton("Reset Used Flags (is_used=0)")
-        btn_reset.clicked.connect(self._on_reset_used_flags)
-
-        btn_import_xlsx = QPushButton("Import XLSX (Replace Question Bank)")
-        btn_import_xlsx.setToolTip(
-            "Imports columns: Round, Category, Points, Question, Answer; "
-            "Col and Row are optional. Round 1 and 2 require six categories with at least six clues each."
-        )
-        btn_import_xlsx.clicked.connect(self._on_import_xlsx)
-
-        btn_clear_all = QPushButton("DELETE ALL DATABASE DATA")
-        btn_clear_all.setStyleSheet("background-color: #8b1e1e; color: white; font-weight: bold;")
-        btn_clear_all.clicked.connect(self._on_delete_all_database_data)
-
-        top.addWidget(lbl)
-        top.addWidget(self.filter_combo)
-        top.addSpacing(16)
-        top.addWidget(btn_add)
-        top.addWidget(btn_del)
-        top.addWidget(btn_reset)
-        top.addStretch()
-        layout.addLayout(top)
-
-        database_actions = QHBoxLayout()
-        database_actions.addWidget(btn_import_xlsx)
-        database_actions.addWidget(btn_clear_all)
-        database_actions.addStretch()
-        layout.addLayout(database_actions)
-
-        self.db_table = QTableWidget()
-        self.db_cols = ["ID", "Round", "Col", "Row", "Category", "Points", "Question", "Answer", "Asset File", "Daily Double", "Is Used"]
-        self.db_table.setColumnCount(len(self.db_cols))
-        self.db_table.setHorizontalHeaderLabels(self.db_cols)
-        self.db_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.db_table.horizontalHeader().setStretchLastSection(True)
-        self.db_table.setAlternatingRowColors(True)
-        layout.addWidget(self.db_table)
-
-        bot = QHBoxLayout()
-        self.btn_save_db = QPushButton("[Save All Changes to Database]")
-        self.btn_save_db.setStyleSheet("background-color: #238636; color: white; font-weight: bold; padding: 9px 20px;")
-        self.btn_save_db.clicked.connect(self._on_save_db)
-
-        self.db_status = QLabel("Ready.")
-        self.db_status.setStyleSheet("color: #8b949e;")
-
-        bot.addWidget(self.btn_save_db)
-        bot.addWidget(self.db_status)
-        bot.addStretch()
-        layout.addLayout(bot)
-
-        return widget
-
-    def _get_db_conn(self):
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
-
-    @staticmethod
-    def _normalize_xlsx_header(value):
-        return re.sub(r"[^a-z0-9]", "", str(value or "").strip().lower())
-
-    @staticmethod
-    def _parse_xlsx_round(value, row_number):
-        text = str(value or "").strip().lower()
-        if "final" in text:
-            return 3
-        if "tie" in text:
-            return 4
-        match = re.search(r"(?:^|\bround\s*)([1-4])(?=\s|$|\()", text)
-        if match:
-            return int(match.group(1))
-        try:
-            number = Decimal(text)
-            if not number.is_finite() or number != number.to_integral_value():
-                raise ValueError
-            round_id = int(number)
-        except (InvalidOperation, ValueError):
-            raise ValueError(f"Row {row_number}: Round must be 1, 2, 3, or 4.")
-        if round_id not in (1, 2, 3, 4):
-            raise ValueError(f"Row {row_number}: Round must be 1, 2, 3, or 4.")
-        return round_id
-
-    @staticmethod
-    def _parse_xlsx_integer(value, field_name, row_number, default=None):
-        if value is None or str(value).strip() == "":
-            if default is not None:
-                return default
-            raise ValueError(f"Row {row_number}: {field_name} is required.")
-        text = str(value).strip().replace(",", "").replace("$", "")
-        try:
-            number = Decimal(text)
-            if not number.is_finite() or number != number.to_integral_value():
-                raise ValueError
-            return int(number)
-        except (InvalidOperation, ValueError):
-            raise ValueError(f"Row {row_number}: {field_name} must be a whole number.")
-
-    @staticmethod
-    def _parse_xlsx_bool(value, field_name, row_number):
-        if value is None or str(value).strip() == "":
-            return 0
-        if isinstance(value, bool):
-            return int(value)
-        text = str(value).strip().lower()
-        if text in ("1", "true", "yes", "y"):
-            return 1
-        if text in ("0", "false", "no", "n"):
-            return 0
-        raise ValueError(f"Row {row_number}: {field_name} must be Yes/No or True/False.")
-
-    def _read_xlsx_question_bank(self, file_path):
-        workbook = load_workbook(file_path, read_only=True, data_only=True)
-        try:
-            sheet = workbook.active
-            values = sheet.iter_rows(values_only=True)
-            headers = next(values, None)
-            if not headers:
-                raise ValueError("The selected workbook is empty.")
-
-            aliases = {
-                "round": "round",
-                "roundid": "round",
-                "roundnumber": "round",
-                "category": "category",
-                "categoryname": "category",
-                "points": "points",
-                "value": "points",
-                "cluevalue": "points",
-                "question": "question",
-                "questiontext": "question",
-                "clue": "question",
-                "cluetext": "question",
-                "answer": "answer",
-                "answertext": "answer",
-                "response": "answer",
-                "col": "col",
-                "column": "col",
-                "colindex": "col",
-                "columnindex": "col",
-                "row": "row",
-                "rowindex": "row",
-                "asset": "asset",
-                "assetfile": "asset",
-                "assetfilename": "asset",
-                "dailydouble": "daily_double",
-                "isdailydouble": "daily_double",
-                "isdd": "daily_double",
-                "isused": "is_used",
-            }
-            columns = {}
-            for index, header in enumerate(headers):
-                normalized = self._normalize_xlsx_header(header)
-                field = aliases.get(normalized)
-                if field and field not in columns:
-                    columns[field] = index
-
-            required = {"round", "category", "points", "question", "answer"}
-            missing = sorted(required - columns.keys())
-            if missing:
-                raise ValueError(
-                    "Missing required column(s): "
-                    + ", ".join(missing)
-                    + ". Required headers: Round, Category, Points, Question, Answer."
-                )
-
-            records = []
-            category_order = {}
-            next_category_index = {}
-            category_clue_counts = {}
-            for row_number, row in enumerate(values, start=2):
-                if not row or not any(value is not None and str(value).strip() for value in row):
-                    continue
-
-                def cell(field, default=None):
-                    index = columns.get(field)
-                    return row[index] if index is not None and index < len(row) else default
-
-                round_id = self._parse_xlsx_round(cell("round"), row_number)
-                category = str(cell("category") or "").strip()
-                question = str(cell("question") or "").strip()
-                answer = str(cell("answer") or "").strip()
-                if not category or not question or not answer:
-                    raise ValueError(f"Row {row_number}: Category, Question, and Answer cannot be blank.")
-
-                points = self._parse_xlsx_integer(cell("points"), "Points", row_number)
-                if points < 0:
-                    raise ValueError(f"Row {row_number}: Points cannot be negative.")
-                group_key = (round_id, category.casefold())
-                if group_key not in category_order:
-                    category_order[group_key] = next_category_index.get(round_id, 0)
-                    next_category_index[round_id] = category_order[group_key] + 1
-                category_index = category_order[group_key]
-                clue_index = category_clue_counts.get(group_key, 0)
-                category_clue_counts[group_key] = clue_index + 1
-
-                col_index = self._parse_xlsx_integer(
-                    cell("col"), "Col", row_number, default=category_index % 6
-                )
-                row_index = self._parse_xlsx_integer(
-                    cell("row"), "Row", row_number, default=clue_index % 6
-                )
-                if col_index not in range(6) or row_index not in range(6):
-                    raise ValueError(f"Row {row_number}: Col and Row must be between 0 and 5.")
-
-                records.append({
-                    "round_id": round_id,
-                    "category": category,
-                    "category_key": category.casefold(),
-                    "group_key": group_key,
-                    "category_index": category_index,
-                    "col_index": col_index,
-                    "row_index": row_index,
-                    "points": points,
-                    "question": question,
-                    "answer": answer,
-                    "asset": str(cell("asset") or "").strip(),
-                    "is_daily_double": self._parse_xlsx_bool(
-                        cell("daily_double"), "Daily Double", row_number
-                    ),
-                    "is_used": self._parse_xlsx_bool(cell("is_used"), "Is Used", row_number),
-                })
-
-            if not records:
-                raise ValueError("The selected workbook has no question rows.")
-
-            group_sizes = {}
-            group_names = {}
-            for record in records:
-                key = record["group_key"]
-                group_sizes[key] = group_sizes.get(key, 0) + 1
-                group_names.setdefault(key, record["category"])
-
-            for round_id in (1, 2):
-                round_groups = [key for key in group_sizes if key[0] == round_id]
-                if len(round_groups) < 6:
-                    raise ValueError(
-                        f"Round {round_id} needs at least 6 categories; found {len(round_groups)}."
-                    )
-                for key in round_groups:
-                    if group_sizes[key] < 6:
-                        raise ValueError(
-                            f"Round {round_id}, category '{group_names[key]}' needs at least 6 clues."
-                        )
-
-            if not any(record["round_id"] == 3 for record in records):
-                raise ValueError("The workbook must contain at least one Round 3 Final Jeopardy clue.")
-
-            return records
-        finally:
-            workbook.close()
-
-    def _replace_question_bank(self, records):
-        with self._get_db_conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute("DELETE FROM clue_events")
-            cursor.execute("DELETE FROM clues")
-            cursor.execute("DELETE FROM categories")
-            cursor.execute("DELETE FROM questions")
-            cursor.execute("DELETE FROM app_settings WHERE key = 'disable_default_seed'")
-
-            category_ids = {}
-            for record in records:
-                key = record["group_key"]
-                if key not in category_ids:
-                    cursor.execute(
-                        "INSERT INTO categories (name, round_id, description, is_active) VALUES (?, ?, '', 1)",
-                        (record["category"], record["round_id"]),
-                    )
-                    category_ids[key] = cursor.lastrowid
-
-                cursor.execute("""
-                    INSERT INTO clues (
-                        category_id, round_id, col_index, row_index, points, clue_text,
-                        answer_text, asset_filename, is_daily_double, is_used, is_ongame,
-                        is_tiebreaker
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-                """, (
-                    category_ids[key], record["round_id"], record["col_index"],
-                    record["row_index"], record["points"], record["question"],
-                    record["answer"], record["asset"], record["is_daily_double"],
-                    record["is_used"], int(record["round_id"] == 4),
-                ))
-                cursor.execute("""
-                    INSERT INTO questions (
-                        round_id, col_index, row_index, category_name, points,
-                        question_text, answer_text, asset_filename, is_daily_double,
-                        is_used, is_ongame
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-                """, (
-                    record["round_id"], record["col_index"], record["row_index"],
-                    record["category"], record["points"], record["question"],
-                    record["answer"], record["asset"], record["is_daily_double"],
-                    record["is_used"],
-                ))
-            conn.commit()
-
-    def _on_import_xlsx(self):
-        file_path, _ = QFileDialog.getOpenFileName(
-            self, "Import Question Bank from Excel", "", "Excel Workbook (*.xlsx)"
-        )
-        if not file_path:
-            return
-        try:
-            records = self._read_xlsx_question_bank(file_path)
-            category_count = len({record["group_key"] for record in records})
-            reply = QMessageBox.question(
-                self,
-                "Replace Question Bank",
-                f"Import {len(records)} clues in {category_count} categories from:\n{file_path}\n\n"
-                "This replaces all current questions and removes clue-event history. "
-                "Player and match records are preserved. Continue?",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if reply != QMessageBox.Yes:
-                return
-
-            self._replace_question_bank(records)
-            self._reset_after_question_bank_change()
-            self._refresh_database_table()
-            self._load_board_for_round(1)
-            self._load_final_jeopardy_data()
-            self._reset_final_jeopardy_sequence(keep_clue=True)
-            self.db_status.setText(f"Imported {len(records)} clues from Excel.")
-            QMessageBox.information(
-                self,
-                "Import Complete",
-                f"Imported {len(records)} clues. Lock the roster to activate categories for a new match.",
-            )
-        except Exception as ex:
-            QMessageBox.critical(self, "Excel Import Error", str(ex))
-
-    def _on_delete_all_database_data(self):
-        reply = QMessageBox.question(
-            self,
-            "Delete All Database Data",
-            "Permanently delete all questions, categories, clue history, matches, and player records?\n\n"
-            "Database tables and round configuration will remain. This cannot be undone.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
-            return
-        try:
-            with self._get_db_conn() as conn:
-                cursor = conn.cursor()
-                cursor.execute("DELETE FROM clue_events")
-                cursor.execute("DELETE FROM matches")
-                cursor.execute("DELETE FROM players")
-                cursor.execute("DELETE FROM clues")
-                cursor.execute("DELETE FROM categories")
-                cursor.execute("DELETE FROM questions")
-                cursor.execute(
-                    "INSERT INTO app_settings (key, value) VALUES ('disable_default_seed', '1') "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-                )
-                cursor.execute(
-                    "DELETE FROM sqlite_sequence WHERE name IN ('questions', 'clues', 'categories', 'matches', 'players', 'clue_events')"
-                )
-                conn.commit()
-
-            self._reset_after_question_bank_change()
-            self._refresh_database_table()
-            self._load_board_for_round(1)
-            self._load_final_jeopardy_data()
-            self._reset_final_jeopardy_sequence(keep_clue=True)
-            self.db_status.setText("All database records deleted.")
-            QMessageBox.information(
-                self,
-                "Database Cleared",
-                "All question, category, clue-event, match, and player records were deleted.",
-            )
-        except Exception as ex:
-            QMessageBox.critical(self, "Database Error", str(ex))
-
-    def _reset_after_question_bank_change(self):
-        self.q_engine.session_locked = False
-        self.q_engine.session_data.clear()
-        self.q_engine.load_round(1)
-        self.current_round = 1
-        self.unlocked_rounds = {1: True, 2: False, 3: False}
-        self.selected_points = 200
-        self._update_round_button_styles()
-        self.btn_finish_round.setText("COMPLETE ROUND 1 & UNLOCK ROUND 2")
-        self.btn_finish_round.setEnabled(True)
-        self.btn_finish_round.setStyleSheet("""
-            QPushButton {
-                background-color: #238636;
-                color: white;
-                font-size: 14px;
-                font-weight: bold;
-                padding: 10px 24px;
-                border-radius: 6px;
-                border: 1px solid #2ea043;
-            }
-            QPushButton:hover { background-color: #2ea043; }
-        """)
-        for player_id in ("p1", "p2", "p3"):
-            if player_id in self.score_cards:
-                self.score_cards[player_id]["btn_add"].setText("+$200")
-                self.score_cards[player_id]["btn_sub"].setText("-$200")
-        self.tabs.setCurrentIndex(0)
-
-    def _refresh_database_table(self):
-        f_idx = self.filter_combo.currentIndex()
-        q = "SELECT * FROM questions"
-        if f_idx == 1:
-            q += " WHERE round_id = 1"
-        elif f_idx == 2:
-            q += " WHERE round_id = 2"
-        elif f_idx == 3:
-            q += " WHERE round_id = 3"
-        q += " ORDER BY round_id, col_index, row_index"
-
-        with self._get_db_conn() as conn:
-            rows = conn.cursor().execute(q).fetchall()
-
-        self.db_table.setRowCount(0)
-        for r_idx, r in enumerate(rows):
-            self.db_table.insertRow(r_idx)
-            id_item = QTableWidgetItem(str(r["id"]))
-            id_item.setFlags(id_item.flags() ^ Qt.ItemIsEditable)
-            self.db_table.setItem(r_idx, 0, id_item)
-            self.db_table.setItem(r_idx, 1, QTableWidgetItem(str(r["round_id"])))
-            self.db_table.setItem(r_idx, 2, QTableWidgetItem(str(r["col_index"])))
-            self.db_table.setItem(r_idx, 3, QTableWidgetItem(str(r["row_index"])))
-            self.db_table.setItem(r_idx, 4, QTableWidgetItem(str(r["category_name"])))
-            self.db_table.setItem(r_idx, 5, QTableWidgetItem(str(r["points"])))
-            self.db_table.setItem(r_idx, 6, QTableWidgetItem(str(r["question_text"])))
-            self.db_table.setItem(r_idx, 7, QTableWidgetItem(str(r["answer_text"])))
-            self.db_table.setItem(r_idx, 8, QTableWidgetItem(str(r["asset_filename"] or "")))
-
-            dd_item = QTableWidgetItem()
-            dd_item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            dd_item.setCheckState(Qt.Checked if r["is_daily_double"] else Qt.Unchecked)
-            self.db_table.setItem(r_idx, 9, dd_item)
-
-            used_item = QTableWidgetItem()
-            used_item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            used_item.setCheckState(Qt.Checked if r["is_used"] else Qt.Unchecked)
-            self.db_table.setItem(r_idx, 10, used_item)
-
-        self.db_table.resizeColumnsToContents()
-        self.db_status.setText(f"Loaded {len(rows)} questions.")
-
-    def _on_add_db_row(self):
-        r = self.db_table.rowCount()
-        self.db_table.insertRow(r)
-        id_item = QTableWidgetItem("NEW")
-        id_item.setFlags(id_item.flags() ^ Qt.ItemIsEditable)
-        self.db_table.setItem(r, 0, id_item)
-        self.db_table.setItem(r, 1, QTableWidgetItem("1"))
-        self.db_table.setItem(r, 2, QTableWidgetItem("0"))
-        self.db_table.setItem(r, 3, QTableWidgetItem("0"))
-        self.db_table.setItem(r, 4, QTableWidgetItem("New Category"))
-        self.db_table.setItem(r, 5, QTableWidgetItem("200"))
-        self.db_table.setItem(r, 6, QTableWidgetItem("Clue text?"))
-        self.db_table.setItem(r, 7, QTableWidgetItem("Correct answer"))
-        self.db_table.setItem(r, 8, QTableWidgetItem(""))
-
-        dd = QTableWidgetItem()
-        dd.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-        dd.setCheckState(Qt.Unchecked)
-        self.db_table.setItem(r, 9, dd)
-
-        used = QTableWidgetItem()
-        used.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-        used.setCheckState(Qt.Unchecked)
-        self.db_table.setItem(r, 10, used)
-
-    def _on_delete_db_row(self):
-        cur = self.db_table.currentRow()
-        if cur < 0:
-            return
-        id_text = self.db_table.item(cur, 0).text()
-        if id_text != "NEW":
-            with self._get_db_conn() as conn:
-                conn.cursor().execute("DELETE FROM clues WHERE id = ?", (int(id_text),))
-                conn.commit()
-        self.db_table.removeRow(cur)
-        self.db_status.setText("Row deleted.")
-
-    def _on_reset_used_flags(self):
-        with self._get_db_conn() as conn:
-            conn.cursor().execute("UPDATE clues SET is_used = 0")
-            conn.commit()
-        self._refresh_database_table()
-        self._load_board_for_round(self.current_round)
-        QMessageBox.information(self, "Reset Complete", "All questions reset to UNUSED (is_used = 0).")
-
-    def _on_save_db(self):
-        try:
-            with self._get_db_conn() as conn:
-                cursor = conn.cursor()
-                for r in range(self.db_table.rowCount()):
-                    id_text = self.db_table.item(r, 0).text()
-                    round_id = int(self.db_table.item(r, 1).text() or 1)
-                    col_idx = int(self.db_table.item(r, 2).text() or 0)
-                    row_idx = int(self.db_table.item(r, 3).text() or 0)
-                    cat_name = self.db_table.item(r, 4).text().strip() or "Category"
-                    points = int(self.db_table.item(r, 5).text() or 0)
-                    q_text = self.db_table.item(r, 6).text()
-                    ans_text = self.db_table.item(r, 7).text()
-                    asset = self.db_table.item(r, 8).text()
-                    is_dd = 1 if self.db_table.item(r, 9).checkState() == Qt.Checked else 0
-                    is_used = 1 if self.db_table.item(r, 10).checkState() == Qt.Checked else 0
-
-                    # Resolve or create category_id in underlying categories table
-                    cursor.execute(
-                        "SELECT id FROM categories WHERE name = ? AND round_id = ? LIMIT 1",
-                        (cat_name, round_id),
-                    )
-                    cat_row = cursor.fetchone()
-                    if cat_row:
-                        cat_id = cat_row["id"]
-                    else:
-                        cursor.execute(
-                            "INSERT INTO categories (name, round_id, description, is_active) VALUES (?, ?, '', 1)",
-                            (cat_name, round_id),
-                        )
-                        cat_id = cursor.lastrowid
-
-                    if id_text == "NEW":
-                        cursor.execute("""
-                        INSERT INTO clues (category_id, round_id, col_index, row_index, points, clue_text, answer_text, asset_filename, is_daily_double, is_used, is_ongame)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-                        """, (cat_id, round_id, col_idx, row_idx, points, q_text, ans_text, asset, is_dd, is_used))
-                    else:
-                        cursor.execute("""
-                        UPDATE clues SET category_id=?, round_id=?, col_index=?, row_index=?, points=?, clue_text=?, answer_text=?, asset_filename=?, is_daily_double=?, is_used=?
-                        WHERE id = ?
-                        """, (cat_id, round_id, col_idx, row_idx, points, q_text, ans_text, asset, is_dd, is_used, int(id_text)))
-                conn.commit()
-
-            self._refresh_database_table()
-            self._load_board_for_round(self.current_round)
-            self._load_final_jeopardy_data()
-            QMessageBox.information(self, "Success", "SQLite database synchronized successfully!")
-        except Exception as ex:
-            QMessageBox.critical(self, "Database Error", str(ex))
-
-    # =========================================================================
     # BOTTOM DOCK: LIVE SCORING & BUZZER CONTROLS
     # =========================================================================
 
@@ -3041,49 +2432,73 @@ class HostControllerWindow(QMainWindow):
         detailed_layout.setSpacing(6)
 
         cards = QHBoxLayout()
-        cards.setSpacing(14)
+        cards.setSpacing(10)
         self.score_cards = {}
 
         for p_id in ("p1", "p2", "p3"):
             card = QFrame()
-            card.setStyleSheet("background-color: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 8px;")
+            card.setMinimumWidth(220)
+            card.setMinimumHeight(160)
+            card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            card.setStyleSheet("background-color: #161b22; border: 1px solid #30363d; border-radius: 8px;")
             c_lay = QVBoxLayout(card)
-            c_lay.setSpacing(6)
+            c_lay.setContentsMargins(8, 8, 8, 8)
+            c_lay.setSpacing(8)
 
             top_p = QHBoxLayout()
             name_lbl = QLabel(self.contestants[p_id]["name"])
+            name_lbl.setMinimumHeight(24)
             name_lbl.setStyleSheet("font-size: 14px; font-weight: bold; color: #58a6ff;")
             top_p.addWidget(name_lbl)
             top_p.addStretch()
 
             score_lbl = QLabel("$ 0")
-            score_lbl.setStyleSheet("font-size: 26px; font-weight: 900; color: #3fb950; background-color: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 4px;")
+            score_lbl.setMinimumHeight(48)
+            score_lbl.setMinimumWidth(190)
+            score_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            score_lbl.setStyleSheet("font-size: 28px; font-weight: 900; color: #3fb950; background-color: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 4px;")
             score_lbl.setAlignment(Qt.AlignCenter)
 
             r1 = QHBoxLayout()
+            r1.setSpacing(8)
             btn_add = QPushButton("+$200")
-            btn_add.setStyleSheet("background-color: #238636; color: white; font-weight: bold; padding: 5px;")
+            btn_add.setMinimumHeight(36)
+            btn_add.setMinimumWidth(82)
+            btn_add.setStyleSheet("background-color: #238636; color: white; font-weight: bold; padding: 5px 8px;")
             btn_add.clicked.connect(lambda chk=False, pid=p_id: self._adjust_score(pid, self.selected_points, True))
 
             btn_sub = QPushButton("-$200")
-            btn_sub.setStyleSheet("background-color: #da3633; color: white; font-weight: bold; padding: 5px;")
+            btn_sub.setMinimumHeight(36)
+            btn_sub.setMinimumWidth(82)
+            btn_sub.setStyleSheet("background-color: #da3633; color: white; font-weight: bold; padding: 5px 8px;")
             btn_sub.clicked.connect(lambda chk=False, pid=p_id: self._adjust_score(pid, self.selected_points, False))
 
             r1.addWidget(btn_add)
             r1.addWidget(btn_sub)
 
             r2 = QHBoxLayout()
+            r2.setSpacing(6)
             spin = QSpinBox()
-            spin.setRange(0, 50000)
+            spin.setRange(0, 1000000000)
             spin.setValue(100)
             spin.setSingleStep(100)
+            spin.setGroupSeparatorShown(True)
+            spin.setMinimumWidth(85)
+            spin.setMinimumHeight(42)
+            spin.setStyleSheet(
+                "QSpinBox { font-size: 16px; font-weight: bold; padding: 4px 6px; }"
+            )
 
             btn_c_add = QPushButton("+ Correct")
-            btn_c_add.setStyleSheet("background-color: #238636; color: white; font-weight: bold; padding: 5px;")
+            btn_c_add.setMinimumHeight(42)
+            btn_c_add.setMinimumWidth(65)
+            btn_c_add.setStyleSheet("background-color: #238636; color: white; font-size: 12px; font-weight: bold; padding: 4px;")
             btn_c_add.clicked.connect(lambda chk=False, pid=p_id, s=spin: self._adjust_score(pid, s.value(), True))
 
-            btn_c_sub = QPushButton("- Wrong")
-            btn_c_sub.setStyleSheet("background-color: #da3633; color: white; font-weight: bold; padding: 5px;")
+            btn_c_sub = QPushButton("− Wrong")
+            btn_c_sub.setMinimumHeight(42)
+            btn_c_sub.setMinimumWidth(65)
+            btn_c_sub.setStyleSheet("background-color: #da3633; color: white; font-size: 12px; font-weight: bold; padding: 4px;")
             btn_c_sub.clicked.connect(lambda chk=False, pid=p_id, s=spin: self._adjust_score(pid, s.value(), False))
 
             r2.addWidget(spin, 1)
@@ -3119,8 +2534,13 @@ class HostControllerWindow(QMainWindow):
         dock_layout.addWidget(self.dock_detailed_widget)
 
         self.score_dock.setWidget(dock_widget)
+        self.score_dock.setMinimumHeight(220)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.score_dock)
-        self.resizeDocks([self.score_dock], [min(260, int(self.height() * 0.3))], Qt.Vertical)
+        self.resizeDocks(
+            [self.score_dock],
+            [min(320, max(220, int(self.height() * 0.32)))],
+            Qt.Vertical,
+        )
 
     def _toggle_dock_collapse(self):
         self.is_dock_collapsed = not getattr(self, "is_dock_collapsed", False)
@@ -3264,16 +2684,17 @@ class HostControllerWindow(QMainWindow):
         for p_id in ("p1", "p2", "p3"):
             sc = self.contestants[p_id]["score"]
             lbl = self.score_cards[p_id]["score_lbl"]
-            if sc < 0:
-                lbl.setText(f"-${abs(sc)}")
-                lbl.setStyleSheet("font-size: 26px; font-weight: 900; color: #f85149; background-color: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 4px;")
-            else:
-                lbl.setText(f"${sc}")
-                lbl.setStyleSheet("font-size: 26px; font-weight: 900; color: #3fb950; background-color: #0d1117; border: 1px solid #21262d; border-radius: 6px; padding: 4px;")
+            amount = f"${abs(sc):,}"
+            lbl.setText(f"-{amount}" if sc < 0 else amount)
+            color = "#f85149" if sc < 0 else "#3fb950"
+            lbl.setStyleSheet(
+                f"font-size: 28px; font-weight: 900; color: {color}; background-color: #0d1117; "
+                "border: 1px solid #21262d; border-radius: 6px; padding: 4px;"
+            )
 
             if hasattr(self, "compact_score_labels") and p_id in self.compact_score_labels:
                 name = self.contestants[p_id]["name"]
-                prefix = f"-${abs(sc)}" if sc < 0 else f"${sc}"
+                prefix = f"-${abs(sc):,}" if sc < 0 else f"${sc:,}"
                 self.compact_score_labels[p_id].setText(f"{name}: {prefix}")
                 color = "#f85149" if sc < 0 else "#3fb950"
                 self.compact_score_labels[p_id].setStyleSheet(f"font-size: 13px; font-weight: 800; color: {color}; background: #0d1117; padding: 4px 12px; border-radius: 4px; border: 1px solid #21262d;")

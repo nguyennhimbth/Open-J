@@ -57,14 +57,16 @@ class EventBus(QObject):
 
     # --- Final Jeopardy, Sound Engine & Theme ---
     trigger_final_step = Signal(int, dict)               # Final: 1 splash/board logo, 2 category, 3 clue, 4 timer, 5 board clue zoom
-    start_final_crossfade = Signal()                     # Trigger Blue -> Red background crossfade at 15s
+    start_final_crossfade = Signal()                     # Trigger Final Jeopardy blue-to-red background crossfade
+    restore_final_blue = Signal()                        # Restore Final Jeopardy background from red to blue
     restart_final_timer = Signal()                       # Reset 30s Final timer and restore blue background
     play_sound_event = Signal(str)                       # Sound key
     update_theme_config = Signal(dict)                   # Push XML/Bezel/Texture/Logo config to TV Display
     reload_theme_config = Signal()                       # Force TV Display to reload config/assets from disk
 
-    # --- Standby Screen, Intro Video & Outro Music Engine ---
-    trigger_standby_mode = Signal(str)                   # "normal" | "mosaic" | "off"
+    # --- Standby Screen, Advertising Overlay, Intro Video & Outro Music ---
+    show_standby_screen = Signal()
+    set_advertising_overlay = Signal(bool)
     trigger_standby_intro_video = Signal(dict)           # {"video_path": str, "merge_seconds": float, "fade_duration_ms": int}
     trigger_standby_outro_music = Signal(str)            # outro_music_path
     stop_standby_media = Signal()                        # Stop intro video / outro music on standby

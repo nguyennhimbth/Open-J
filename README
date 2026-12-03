@@ -5,3 +5,16 @@ Python/PySide6 game-show broadcast application.
 
 See [PROJECT_GUIDE.md](PROJECT_GUIDE.md) for the authoritative architecture,
 installation, localization, audio, and source structure documentation.
+
+## Launching the applications
+
+- Start the game controller and contestant display with `python main.py`.
+- Start the standalone question manager with `python data/question_database.py`.
+- The controller also opens the Question Database from its header button or File menu.
+  Both launch paths use the same `data/questions.db` file (or the database selected
+  by the controller).
+
+The Question Database organizes content by round, category, and question. Its XLSX
+import offers both Merge and Replace, with an explicit destination scope and a
+preview before changes are applied. The controller's Advertising overlay checkbox
+only shows or hides the standby graphic; it does not replace the standby background.

@@ -135,6 +135,25 @@ Code mới nên dùng key chuẩn.
 
 Khi âm thanh không phát, kiểm tra key emit, file trong `ui/assets/sounds/`, và kết nối `event_bus.play_sound_event.connect(self.play_sound)`.
 
+## Standalone Question Database
+
+The question manager is a separate application window implemented in
+`ui/question_database.py`, with its standalone launcher at
+`data/question_database.py`. Launch it with `python data/question_database.py`,
+or open it from the controller. Both applications use the same SQLite database,
+so managed rounds, categories, and questions remain available to the game engine.
+The manager presents the current database as one game, with nested rounds,
+categories, and questions. XLSX import supports previewed Merge and scope-limited
+Replace operations.
+
+The controller's Advertising overlay checkbox toggles the standby promo graphic
+without changing the standby background or switching display modes.
+
+The live controller intentionally retains its existing broadcast format: two
+6-by-5 board rounds, followed by Final Jeopardy and tiebreaker handling. The
+database manager can store other round/category sizes, but adding those rounds as
+new live controller stages is outside this refactor.
+
 ## Assets
 
 - Ảnh runtime dùng thư mục `ui/assets/image/`.

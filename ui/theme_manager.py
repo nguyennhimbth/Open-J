@@ -304,7 +304,7 @@ class ThemeConfigManager:
             "bezel_color": "#000000",
             "bezel_width": 8,
             "standby_screen": {
-                "image_path": cls.resolve_path("images/standby_static.png"),
+                "image_path": cls.resolve_path("image/standby_static.png"),
             },
             "category_headers": {
                 "fit_mode": "stretch",

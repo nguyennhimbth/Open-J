@@ -18,6 +18,16 @@ DEFAULT_SEED_PATH = PROJECT_ROOT / "data" / "seeds" / "sample_questions.json"
 MIN_CLUES_PER_CATEGORY = 6
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """Close SQLite connections when their transaction context exits."""
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
 class DatabaseManager:
     """Enterprise SQLite Database Connection and Query Manager for Project Open-J."""
 
@@ -28,7 +38,12 @@ class DatabaseManager:
 
     def get_connection(self) -> sqlite3.Connection:
         """Returns a connection configured with Row factory, foreign keys, and WAL mode."""
-        conn = sqlite3.connect(str(self.db_path), timeout=20.0, check_same_thread=False)
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=20.0,
+            check_same_thread=False,
+            factory=_ClosingConnection,
+        )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         try:
